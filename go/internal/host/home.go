@@ -56,7 +56,7 @@ var homeOutcomes = map[string][]string{
 	"lights":  {"done", "refused", "switched", "kept", "missed", "auto_off", "suggest_light"},
 	"air":     {"done", "refused", "switched", "kept", "missed", "advise_winter", "noted"},
 	"media":   {"done", "refused", "switched", "kept", "missed", "sent"},
-	"scenes":  {"done", "refused", "began", "suggest", "welcomed"},
+	"scenes":  {"done", "refused", "scene_lights", "scene_air", "scene_media", "suggest", "welcomed"},
 	"comfort": {"advise_air", "advise_heater", "advise_open", "noted", "said", "refused"},
 }
 
@@ -78,11 +78,11 @@ var homeSweeps = map[string][]struct {
 
 var homeReads = map[string][]string{
 	"lights": {"light_lit", "light_dark", "light_ok", "light_missing", "room_lit", "room_unlit",
-		"occupied", "empty", "vacant", "unsensed", "day", "night", "presence"},
+		"occupied", "empty", "vacant", "unsensed", "day", "night", "presence", "home_mode"},
 	"air": {"running", "stopped", "normal_mode", "night_mode", "boost_mode", "heater_on", "heater_off",
 		"winter_on", "winter_off", "unit_ok", "unit_missing", "cold_out", "mild_out", "out_unknown",
-		"power", "outside"},
-	"media":  {"tv_on", "tv_off", "tv_ok", "tv_missing", "ir_ready", "ir_absent"},
+		"power", "outside", "home_mode"},
+	"media":  {"tv_on", "tv_off", "tv_ok", "tv_missing", "ir_ready", "ir_absent", "home_mode"},
 	"scenes": {"someone_home", "nobody_home", "home_unsensed", "day", "night"},
 	"comfort": {"running", "stopped", "heater_on", "heater_off", "cold_room", "comfy_room", "warm_room",
 		"untracked", "humid_room", "fresh_room", "humidity_unknown", "chill", "heat", "damp", "power"},
@@ -407,11 +407,65 @@ type HomeHA struct {
 	Client  *http.Client
 	at      time.Time
 	readErr string
+
+	BoostMax time.Duration // a boost goes back to normal after this (0: never)
+	mu       sync.Mutex
+	boost    map[string]*time.Timer
 }
 
 func NewHomeHA(m *HomeMap, url, token string) *HomeHA {
 	return &HomeHA{M: m, S: newHomeState(m), URL: strings.TrimRight(url, "/"), Token: token,
-		Client: &http.Client{Timeout: 2 * time.Second}}
+		Client: &http.Client{Timeout: 6 * time.Second}, BoostMax: boostMaxFromEnv()}
+}
+
+// callRetry: a call once more after a second when it fails (the Prana's server drops requests
+// on a weak link; Home Assistant then answers 500).
+func (h *HomeHA) callRetry(method, path string, body any) (json.RawMessage, error) {
+	b, err := h.call(method, path, body)
+	if err != nil {
+		log.Printf("[home host] %s: %v; once more", path, err)
+		time.Sleep(time.Second)
+		b, err = h.call(method, path, body)
+	}
+	return b, err
+}
+
+// boostFor: a boost ends by itself after BoostMax (the unit's own boost runs on and on, and
+// boost air is cold air): back to normal.
+func (h *HomeHA) boostFor(role string) {
+	if h.BoostMax <= 0 {
+		return
+	}
+	h.boostEnd(role)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.boost == nil {
+		h.boost = map[string]*time.Timer{}
+	}
+	h.boost[role] = time.AfterFunc(h.BoostMax, func() {
+		log.Printf("[home host] %s: boost for %s: back to normal", role, h.BoostMax)
+		h.Do("unit", role, "preset", "normal")
+	})
+}
+
+func (h *HomeHA) boostEnd(role string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if t := h.boost[role]; t != nil {
+		t.Stop()
+		delete(h.boost, role)
+	}
+}
+
+// boostMaxFromEnv: METIS_HOME_BOOST_MAX (a Go duration; 0: no limit), default 10 minutes.
+func boostMaxFromEnv() time.Duration {
+	if v := os.Getenv("METIS_HOME_BOOST_MAX"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
+		log.Printf("[home host] METIS_HOME_BOOST_MAX=%q: not a duration; 10m", v)
+	}
+	return 10 * time.Minute
 }
 
 func (h *HomeHA) Name() string { return "ha" }
@@ -590,19 +644,49 @@ func (h *HomeHA) Do(kind, role, op string, value any) bool {
 			if !ok {
 				return errNoEntity
 			}
-			fans := []string{"fan." + p + "_supply_fan", "fan." + p + "_extract_fan"}
-			switch op {
-			case "on", "off":
-				_, err := h.call("POST", "/api/services/fan/turn_"+op, map[string]any{"entity_id": fans})
+			// One fan at a time, never both in one call: Home Assistant runs a call's entities at
+			// once, the unit's small HTTP server drops the second request, and a bound unit (boost
+			// binds its fans) gets the command twice: on 2026-11-22 no stop reached the lab unit
+			// after a boost, one request alone stopped it at once.
+			sup, ext := "fan."+p+"_supply_fan", "fan."+p+"_extract_fan"
+			fan := func(svc, e string, extra map[string]any) error {
+				body := map[string]any{"entity_id": e}
+				for k, v := range extra {
+					body[k] = v
+				}
+				_, err := h.callRetry("POST", "/api/services/fan/"+svc, body)
 				return err
-			case "preset":
-				if v, _ := value.(string); v == "night" || v == "boost" {
-					_, err := h.call("POST", "/api/services/fan/set_preset_mode", map[string]any{"entity_id": fans, "preset_mode": v})
+			}
+			both := func(svc string) error {
+				if err := fan(svc, sup, nil); err != nil {
 					return err
 				}
-				// normal: no preset (to verify on the unit: turn_on without a preset)
-				_, err := h.call("POST", "/api/services/fan/turn_on", map[string]any{"entity_id": fans})
-				return err
+				return fan(svc, ext, nil)
+			}
+			switch op {
+			case "on", "off":
+				h.boostEnd(role)
+				return both("turn_" + op)
+			case "preset":
+				if v, _ := value.(string); v == "night" || v == "boost" {
+					// the preset is the unit's switch: set once, through one fan
+					if err := fan("set_preset_mode", sup, map[string]any{"preset_mode": v}); err != nil {
+						return err
+					}
+					if v == "boost" {
+						h.boostFor(role)
+					} else {
+						h.boostEnd(role)
+					}
+					return nil
+				}
+				// normal: Home Assistant can set a preset but not clear one; a stop clears it on
+				// the unit (seen on the lab unit's boost), so: off, then on again
+				h.boostEnd(role)
+				if err := both("turn_off"); err != nil {
+					return err
+				}
+				return both("turn_on")
 			case "heater", "winter":
 				on, _ := value.(bool)
 				svc := "turn_off"
@@ -684,6 +768,9 @@ func hysteresis(prev tri, value *float64, enter, leave float64, above bool) tri 
 
 // HomeWorld is the one world of a process, shared by its five views.
 type HomeWorld struct {
+	// Composed: the packages run as one composition under the director, which routes a scene's
+	// wishes (the home's interface): the host fans nothing out
+	Composed   bool
 	mu         sync.Mutex
 	M          *HomeMap
 	Back       HomeBackend
@@ -730,7 +817,11 @@ func HomeMapPath(root string) string {
 
 // Readings are the readings every package draws from, computed once per beat number.
 func (w *HomeWorld) Readings(beat int) map[string]bool {
-	if w.hasBeat && w.lastBeat == beat {
+	key := beat
+	if sem, ok := w.Back.(*HomeSem); ok && sem.OwnClock { // the world's own settle, not each view's beat count
+		key = sem.Gen()
+	}
+	if w.hasBeat && w.lastBeat == key {
 		return w.lastR
 	}
 	s := w.Back.Read()
@@ -981,7 +1072,7 @@ func (w *HomeWorld) Readings(beat int) map[string]bool {
 			}
 		}
 	}
-	w.lastBeat, w.hasBeat, w.lastR = beat, true, r
+	w.lastBeat, w.hasBeat, w.lastR = key, true, r
 	return r
 }
 
@@ -1164,7 +1255,18 @@ func (v *HomeView) OnEvent(name string, args []string) {
 		if base == "scene_set" && len(args) > 0 {
 			scene = args[0]
 		}
+		// the home's mode into the world (a Metis conclusion, the mode port every package reads: nina-live's
+		// redesign, step 3), whatever routes the wishes
+		v.W.conclude("mode", scene, base)
+		if v.W.Composed {
+			return
+		}
 		v.W.FanOut(scene)
+		return
+	case "mood_set", "mood_change":
+		if len(args) > 0 {
+			v.W.conclude("mood", args[0], base)
+		}
 		return
 	case "ir_send":
 		if len(args) >= 2 {
