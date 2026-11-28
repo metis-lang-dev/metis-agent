@@ -499,3 +499,25 @@ func ReasoningLine(r map[string]any) string {
 	}
 	return ""
 }
+
+// Script is a package's rules as the runtime reads them from its loaded image's sidecar: each move's %% meaning,
+// what it needs and what it leaves, and the things it counts (dagent.ScriptText: the narrator's own text). It is
+// the image's record of its sources, as a binary's DWARF: a package shipped precompiled, without its .llp, is
+// explained as one built here (Nina's plugins, 2026-11-28). "": no such package loaded.
+func (s *Service) Script(pkg string) string {
+	s.mu.Lock()
+	d, _ := s.srv.(*dagent.Domains)
+	s.mu.Unlock()
+	if d == nil {
+		return ""
+	}
+	a := d.Agents[pkg]
+	if a == nil || a.P == nil || len(a.P.Script) == 0 {
+		return ""
+	}
+	var cards []dagent.ScriptCard
+	if json.Unmarshal(a.P.Script, &cards) != nil {
+		return ""
+	}
+	return dagent.ScriptText(pkg, cards, func(p string) string { return p }, false)
+}
