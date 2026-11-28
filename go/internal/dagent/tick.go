@@ -80,7 +80,7 @@ func (p *Process) BuildComposition(c *Composition, seed uint64, caseName string)
 	var ags []*Agent
 	for _, n := range c.BeatOrder() {
 		cm := c.Member(n)
-		dir := lock.Members[n].Dir.Path
+		dir := MemberDir(c.Dir, n, lock.Members[n].Dir.Path)
 		d := Domain{Name: n, Display: n, Bundle: c.Bundle(n)}
 		if dir != "" {
 			if m, err := catalog.CheckManifest(filepath.Join(dir, "domain.yaml")); err == nil {
@@ -123,6 +123,41 @@ func (p *Process) BuildComposition(c *Composition, seed uint64, caseName string)
 		ags = append(ags, a)
 	}
 	return NewDomains(ags), nil
+}
+
+// MemberDir is the package directory of member NAME of the composition image IMAGE, as its lock names it (LOCKED):
+// the lock records the build machine's absolute path, so an image copied to another place or host (a release
+// tarball, a tablet's app: nina-live mobile/, 2026-11-29) names a directory that is not there, and the member then
+// had no manifest: no intents (every one refused, "this domain takes no intents"). LOCKED when it holds a
+// domain.yaml; else a relative LOCKED from the image; else the member found beside the image, up to its catalog:
+// <dir>/<name> or <dir>/domains/<name> for each directory above IMAGE (a catalog's domains/build/<image>: the
+// catalog's domains/<name>). "" when none is found (the member is a program only, as before).
+func MemberDir(image, name, locked string) string {
+	has := func(d string) bool {
+		_, err := os.Stat(filepath.Join(d, "domain.yaml"))
+		return err == nil
+	}
+	if locked != "" {
+		if !filepath.IsAbs(locked) {
+			locked = filepath.Join(image, locked)
+		}
+		if has(locked) {
+			return locked
+		}
+	}
+	d := filepath.Clean(image)
+	for i := 0; i < 4; i++ {
+		d = filepath.Dir(d)
+		for _, c := range []string{filepath.Join(d, name), filepath.Join(d, "domains", name)} {
+			if has(c) {
+				return c
+			}
+		}
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
+	return ""
 }
 
 // Tick drives a composition's members.
