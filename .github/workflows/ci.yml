@@ -60,6 +60,11 @@ jobs:
         with:
           repository: metis-lang-dev/metis-catalog
           path: metis-catalog
+      - name: Checkout metis-worlds (public sibling; go.mod replaces the semantic world by ../../metis-worlds)
+        uses: actions/checkout@v4
+        with:
+          repository: metis-lang-dev/metis-worlds
+          path: metis-worlds
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
