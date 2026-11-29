@@ -217,3 +217,31 @@ func (s *Spec) AlternativesFunc() func(rule string, c Counts) []any {
 		return out
 	}
 }
+
+// WithHandles is the spec with its handles of the kinds in order replaced by those (each matched by its words, the
+// card's description form), the other kinds and everything else as the card has it. A kind the card has no
+// handles of is not added: the package's intents do not name it.
+func (s *Spec) WithHandles(order, words map[string][]string) *Spec {
+	c := *s
+	c.Card.Handles = map[string][]Handle{}
+	for kind, hs := range s.Card.Handles {
+		roles, ok := order[kind]
+		if !ok {
+			c.Card.Handles[kind] = hs
+			continue
+		}
+		var out []Handle
+		for _, r := range roles {
+			ws := make([]any, 0, len(words[r]))
+			for _, w := range words[r] {
+				ws = append(ws, w)
+			}
+			if len(ws) == 0 { // a slot with no words cannot be named: it stays out of the card
+				continue
+			}
+			out = append(out, Handle{Name: r, Match: map[string]any{"description": ws}})
+		}
+		c.Card.Handles[kind] = out
+	}
+	return &c
+}

@@ -8,6 +8,7 @@ package metishome
 
 import (
 	"fmt"
+	"github.com/metis-lang-dev/metis-agent/go/internal/host"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,6 +141,10 @@ func ToolFor(root, pkg string) (Tool, error) {
 			}
 		}
 	}
+	rank := yamlRank(hn)
+	if m, err := host.LoadHomeMap(host.HomeMapPath(root)); err == nil { // the home's map names its devices (HandleWords)
+		known, rank = mapKnown(known, m)
+	}
 	slots := &spec.Slots
 	strs := 0 // the string slots: the only one takes the package's names
 	for i := 0; i+1 < len(slots.Content); i += 2 {
@@ -172,7 +177,7 @@ func ToolFor(root, pkg string) (Tool, error) {
 						said = append(said, ns...)
 					}
 				}
-				orderLike(said, hn)
+				orderBy(said, rank)
 			}
 			if len(said) > 0 {
 				q := make([]string, len(said))
@@ -211,7 +216,56 @@ func ToolFor(root, pkg string) (Tool, error) {
 }
 
 // orderLike keeps the names in the order the handles are written (map iteration over kinds is not).
-func orderLike(said []string, root yaml.Node) {
+// mapKnown is known with the kinds the map binds (host.HomeMap.HandleWords) named by the map's first words instead,
+// and their rank in the map's order; the other kinds keep the card's words and rank after them.
+func mapKnown(known map[string][]string, m *host.HomeMap) (map[string][]string, map[string]int) {
+	order, words := m.HandleWords()
+	out, rank := map[string][]string{}, map[string]int{}
+	i := 0
+	for _, kind := range []string{"light", "unit", "tv", "irdev", "room"} {
+		if _, has := known[kind]; !has {
+			continue
+		}
+		roles, ok := order[kind]
+		if !ok {
+			continue
+		}
+		out[kind] = []string{}
+		for _, r := range roles {
+			if w := words[r]; len(w) > 0 {
+				out[kind] = append(out[kind], w[0])
+				if _, seen := rank[w[0]]; !seen {
+					rank[w[0]] = i
+					i++
+				}
+			}
+		}
+	}
+	for kind, ns := range known {
+		if _, done := out[kind]; done {
+			continue
+		}
+		out[kind] = ns
+		for _, n := range ns {
+			if _, seen := rank[n]; !seen {
+				rank[n] = i
+				i++
+			}
+		}
+	}
+	return out, rank
+}
+
+func orderBy(said []string, pos map[string]int) {
+	for a := 1; a < len(said); a++ {
+		for b := a; b > 0 && pos[said[b]] < pos[said[b-1]]; b-- {
+			said[b], said[b-1] = said[b-1], said[b]
+		}
+	}
+}
+
+// yamlRank is each scalar's first position under the card's handles (the card's order).
+func yamlRank(root yaml.Node) map[string]int {
 	pos := map[string]int{}
 	i := 0
 	var walk func(n *yaml.Node)
@@ -229,11 +283,7 @@ func orderLike(said []string, root yaml.Node) {
 	if hs := mapValue(&root, "handles"); hs != nil {
 		walk(hs)
 	}
-	for a := 1; a < len(said); a++ {
-		for b := a; b > 0 && pos[said[b]] < pos[said[b-1]]; b-- {
-			said[b], said[b-1] = said[b-1], said[b]
-		}
-	}
+	return pos
 }
 
 func mapValue(n *yaml.Node, key string) *yaml.Node {

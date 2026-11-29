@@ -48,6 +48,13 @@ type Namer interface {
 	Name(handle string) (string, bool)
 }
 
+// HandleWords is a host whose handles come from its world, not its card: the home's map binds the fixed role slots
+// to rooms and devices (the user, 2026-11-29: discover the apartment), so one image serves every home. By kind, the
+// handles in order and each one's words; they replace the card's handles of the kinds the card has.
+type HandleWords interface {
+	HandleWords() (order, words map[string][]string)
+}
+
 // Inner is a catalog host with a hosted day (host.Plant, host.Dog).
 type Inner interface {
 	rt.Host

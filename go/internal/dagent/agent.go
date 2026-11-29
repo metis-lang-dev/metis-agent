@@ -261,6 +261,12 @@ func NewAgent(d Domain, seed uint64, caseName string) (*Agent, error) {
 			a.R.PricedBy = d.PluginSpec
 		}
 	}
+	if a.Host != nil && d.Spec != nil { // the home's map, not the card, names its devices and rooms
+		if hw, ok := a.Host.Inner.(HandleWords); ok {
+			d.Spec = d.Spec.WithHandles(hw.HandleWords())
+			a.D.Spec = d.Spec
+		}
+	}
 	a.Mapper = NewMapper(d.Spec.Card)
 	a.handles = cardHandleNames(d.Spec.Card)
 	docs := map[string]string{}

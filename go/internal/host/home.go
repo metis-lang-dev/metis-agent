@@ -76,15 +76,16 @@ var homeSweeps = map[string][]struct {
 	"home":  {},
 }
 
+// (the topology, light_in, unit_in, tv_in, has_unit and no_unit, is read as any reading: the map's, every beat)
 var homeReads = map[string][]string{
-	"lights": {"light_lit", "light_dark", "light_ok", "light_missing", "room_lit", "room_unlit",
+	"lights": {"light_in", "light_lit", "light_dark", "light_ok", "light_missing", "room_lit", "room_unlit",
 		"occupied", "empty", "vacant", "unsensed", "day", "night", "presence", "home_mode"},
-	"air": {"running", "stopped", "normal_mode", "night_mode", "boost_mode", "heater_on", "heater_off",
+	"air": {"unit_in", "running", "stopped", "normal_mode", "night_mode", "boost_mode", "heater_on", "heater_off",
 		"winter_on", "winter_off", "unit_ok", "unit_missing", "cold_out", "mild_out", "out_unknown",
 		"power", "outside", "home_mode"},
-	"media":  {"tv_on", "tv_off", "tv_ok", "tv_missing", "ir_ready", "ir_absent", "home_mode"},
+	"media":  {"tv_in", "tv_on", "tv_off", "tv_ok", "tv_missing", "ir_ready", "ir_absent", "home_mode"},
 	"scenes": {"someone_home", "nobody_home", "home_unsensed", "day", "night"},
-	"comfort": {"running", "stopped", "heater_on", "heater_off", "cold_room", "comfy_room", "warm_room",
+	"comfort": {"unit_in", "has_unit", "no_unit", "running", "stopped", "heater_on", "heater_off", "cold_room", "comfy_room", "warm_room",
 		"untracked", "humid_room", "fresh_room", "humidity_unknown", "chill", "heat", "damp", "power"},
 }
 
@@ -183,6 +184,19 @@ type HomeMap struct {
 	Thermo                        map[string]struct{ Temperature, Humidity string }
 	Sun                           string
 	th                            map[string][]float64
+	// the topology and the words (the discovery's: the user, 2026-11-29): each device's room, each role's words (a
+	// device's or a room's, as the person says it), each room's name, and the words of a device named without its room
+	UnitRoom, TVRoom map[string]string
+	RoomName         map[string]string
+	Words            map[string][]string
+	Unnamed          map[string]Unnamed // by section (lights, units)
+}
+
+// Unnamed is a kind's device named without its room: its handle (la, ua), its noun, the words.
+type Unnamed struct {
+	Handle string   `json:"handle"`
+	Noun   string   `json:"noun"`
+	Words  []string `json:"words"`
 }
 
 // LoadHomeMap reads a map file.
@@ -196,33 +210,37 @@ func LoadHomeMap(path string) (*HomeMap, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	m := &HomeMap{LightRoom: map[string]string{}, LightEntity: map[string]string{}, TVEntity: map[string]string{},
-		UnitPrefix: map[string]string{}, Radar: map[string]string{},
+		UnitPrefix: map[string]string{}, Radar: map[string]string{}, UnitRoom: map[string]string{}, TVRoom: map[string]string{},
+		RoomName: map[string]string{}, Words: map[string][]string{}, Unnamed: map[string]Unnamed{},
 		Thermo: map[string]struct{ Temperature, Humidity string }{}, th: map[string][]float64{}}
 	sec := func(name string) (ordered, error) { return readOrdered(top.vals[name]) }
 	type dev struct {
-		Room   string  `json:"room"`
-		Entity *string `json:"entity"`
-		Prefix string  `json:"prefix"`
+		Room   string   `json:"room"`
+		Entity *string  `json:"entity"`
+		Prefix string   `json:"prefix"`
+		Name   string   `json:"name"`
+		Words  []string `json:"words"`
 	}
 	for _, s := range []struct {
 		name string
 		dst  *[]string
 		each func(role string, d dev)
 	}{
-		{"rooms", &m.Rooms, nil},
+		{"rooms", &m.Rooms, func(r string, d dev) { m.RoomName[r] = d.Name }},
 		{"lights", &m.Lights, func(r string, d dev) {
 			m.LightRoom[r] = d.Room
 			if d.Entity != nil {
 				m.LightEntity[r] = *d.Entity
 			}
 		}},
-		{"units", &m.Units, func(r string, d dev) { m.UnitPrefix[r] = d.Prefix }},
+		{"units", &m.Units, func(r string, d dev) { m.UnitPrefix[r], m.UnitRoom[r] = d.Prefix, d.Room }},
 		{"tvs", &m.TVs, func(r string, d dev) {
+			m.TVRoom[r] = d.Room
 			if d.Entity != nil {
 				m.TVEntity[r] = *d.Entity
 			}
 		}},
-		{"ir", &m.IR, nil},
+		{"ir", &m.IR, func(string, dev) {}},
 	} {
 		o, err := sec(s.name)
 		if err != nil {
@@ -235,6 +253,7 @@ func LoadHomeMap(path string) (*HomeMap, error) {
 				if err := json.Unmarshal(o.vals[k], &d); err != nil {
 					return nil, fmt.Errorf("%s %s.%s: %w", path, s.name, k, err)
 				}
+				m.Words[k] = d.Words
 				s.each(k, d)
 			}
 		}
@@ -257,6 +276,14 @@ func LoadHomeMap(path string) (*HomeMap, error) {
 			}
 		}
 	}
+	if o, err := sec("unnamed"); err == nil {
+		for _, k := range o.keys {
+			var u Unnamed
+			if json.Unmarshal(o.vals[k], &u) == nil && u.Handle != "" {
+				m.Unnamed[k] = u
+			}
+		}
+	}
 	_ = json.Unmarshal(top.vals["sun"], &m.Sun)
 	if o, err := sec("thresholds"); err == nil {
 		for _, k := range o.keys {
@@ -276,6 +303,88 @@ func (m *HomeMap) threshold(name string, def ...float64) []float64 {
 	return def
 }
 
+// topology is where each device of the map is, as readings (home_world.llp's perception ports, as a MiniHack level's
+// cells): light_in(l2,r1), unit_in, tv_in, and has_unit | no_unit for each room. The rules read them with $; a slot
+// the map leaves unbound has none, so no rule about it fires.
+func (m *HomeMap) topology(r map[string]bool) {
+	for _, s := range []struct {
+		pred  string
+		roles []string
+		room  map[string]string
+	}{{"light_in", m.Lights, m.LightRoom}, {"unit_in", m.Units, m.UnitRoom}, {"tv_in", m.TVs, m.TVRoom}} {
+		for _, d := range s.roles {
+			if rm := s.room[d]; rm != "" {
+				r[s.pred+"("+d+","+rm+")"] = true
+			}
+		}
+	}
+	for _, rm := range m.Rooms {
+		has := false
+		for _, u := range m.Units {
+			has = has || m.UnitRoom[u] == rm
+		}
+		r["has_unit("+rm+")"], r["no_unit("+rm+")"] = has, !has
+	}
+}
+
+// handleKinds: an intent's handle kind → the map's section.
+var handleKinds = map[string]string{"light": "lights", "unit": "units", "tv": "tvs", "irdev": "ir", "room": "rooms"}
+
+// HandleWords are the map's handles for the intents' cards (the slots it binds, with their words), by kind, in the
+// map's order: they replace the intent.yaml's handles of those kinds, so one image serves every home (the user,
+// 2026-11-29). A kind's unnamed words ("the light") are its one device's own where the home has one; where it has
+// more, they are the unnamed handle's (la, ua: refused with the rooms that have one, which room?).
+func (m *HomeMap) HandleWords() (order, words map[string][]string) {
+	order, words = map[string][]string{}, map[string][]string{}
+	for kind, sec := range handleKinds {
+		rs := m.section(sec)
+		u, named := m.Unnamed[sec]
+		for _, role := range rs {
+			w := append([]string(nil), m.Words[role]...)
+			if named && len(rs) == 1 {
+				w = append(w, u.Words...)
+			}
+			if len(w) == 0 && sec == "rooms" && m.RoomName[role] != "" {
+				w = []string{m.RoomName[role]}
+			}
+			order[kind] = append(order[kind], role)
+			words[role] = w
+		}
+		if named && len(rs) > 1 {
+			order[kind] = append(order[kind], u.Handle)
+			words[u.Handle] = append([]string(nil), u.Words...)
+		}
+	}
+	return order, words
+}
+
+// RoomsWith is how a refusal says the rooms that have a device of section sec ("the bedroom and the living room"),
+// in the map's order of the devices; "" when none has.
+func (m *HomeMap) RoomsWith(sec string) string {
+	where := map[string]map[string]string{"lights": m.LightRoom, "units": m.UnitRoom, "tvs": m.TVRoom}[sec]
+	var said []string
+	seen := map[string]bool{}
+	for _, d := range m.section(sec) {
+		rm := where[d]
+		if rm == "" || seen[rm] {
+			continue
+		}
+		seen[rm] = true
+		n := m.RoomName[rm]
+		if n == "" {
+			n = rm
+		}
+		said = append(said, "the "+n)
+	}
+	switch len(said) {
+	case 0:
+		return ""
+	case 1:
+		return said[0]
+	}
+	return strings.Join(said[:len(said)-1], ", ") + " and " + said[len(said)-1]
+}
+
 func (m *HomeMap) section(name string) []string {
 	switch name {
 	case "lights":
@@ -286,6 +395,8 @@ func (m *HomeMap) section(name string) []string {
 		return m.TVs
 	case "rooms":
 		return m.Rooms
+	case "ir":
+		return m.IR
 	}
 	return nil
 }
@@ -834,6 +945,7 @@ func (w *HomeWorld) Readings(beat int) map[string]bool {
 		r["light_lit("+l+")"], r["light_dark("+l+")"] = d.lit, !d.lit
 		r["light_ok("+l+")"], r["light_missing("+l+")"] = d.ok, !d.ok
 	}
+	w.M.topology(r)
 	vac := w.M.threshold("vacant_after_s", 600)
 	vacantBeats := vac[0] / HomeBeatS
 	cold := w.M.threshold("room_cold_c", 19, 20)
@@ -1556,6 +1668,22 @@ func homeLevel(r map[string]bool, pred, key string, p *float64) {
 func phi(x float64) float64 { return 0.5 * (1 + math.Erf(x/math.Sqrt2)) }
 
 // Ports is what the view reads and drives (a console's ports line).
+// HandleWords is the map's handles, for the package's card (dagent.HandleWords).
+func (v *HomeView) HandleWords() (map[string][]string, map[string][]string) {
+	return v.W.M.HandleWords()
+}
+
+// Name says the rooms a refusal names ({W} of the which rules: of_lights(lights_rooms), of_units(units_rooms)).
+func (v *HomeView) Name(h string) (string, bool) {
+	switch h {
+	case "lights_rooms":
+		return v.W.M.RoomsWith("lights"), true
+	case "units_rooms":
+		return v.W.M.RoomsWith("units"), true
+	}
+	return "", false
+}
+
 func (v *HomeView) Ports() map[string]any {
 	return map[string]any{"backend": v.W.Back.Name(), "package": v.Pkg, "reads": homeReads[v.Pkg]}
 }
