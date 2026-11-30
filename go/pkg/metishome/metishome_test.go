@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -84,6 +86,67 @@ func TestTheLibraryServesTheHome(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(said) == 0 || !strings.HasPrefix(said[0], "air done: ") {
+		t.Fatalf("the reasoning: %q", said)
+	}
+}
+
+// TestACommandNoRuleTakesIsAnswered: a request no rule takes ends the call as failed, at once, and is told in the
+// reasoning. It was not final (2026-12-01): the call waited out its context, answered "pending: the outcome will
+// come", and none came. The home here is a copy whose air package has lost the rule that starts a stopped unit.
+func TestACommandNoRuleTakesIsAnswered(t *testing.T) {
+	t.Setenv("METIS_HOME_HA", "")
+	root := filepath.Join(t.TempDir(), "home")
+	if out, err := exec.Command("cp", "-rL", homeWorld(t), root).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	f := filepath.Join(root, "domains", "air", "air.llp")
+	b, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rule = "  air_on [dyn] : cmd_air_on(U) * $power(off, U) * $unit_ok(U) -o done(on).\n"
+	cut := strings.Replace(string(b), "  %% I start {U}.\n"+rule, "", 1)
+	if cut == string(b) {
+		t.Fatal("air.llp has no air_on as this test knows it")
+	}
+	if err := os.WriteFile(f, []byte(cut), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var said []string
+	m, err := semhome.LoadMap(host.HomeMapPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := semhome.New(m, semhome.DefaultParams) // the units' levels (power) are the semantic world's
+	now := float64(time.Now().Unix())
+	for _, e := range []string{"fan.lab_supply_fan", "fan.lab_extract_fan", "switch.lab_heater", "switch.lab_winter"} {
+		if _, err := w.Apply(semhome.Event{At: now, Kind: "ha_state", HA: &semhome.HAState{EntityID: e, State: "off"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := Open(Options{Root: root, Packages: []string{"air"}, Records: "off", Sem: w, Device: &fakeDevice{}, OnReasoning: func(r Reasoning) {
+		mu.Lock()
+		said = append(said, r.Line)
+		mu.Unlock()
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer beating(s)()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	t0 := time.Now()
+	o := s.Call(ctx, "home_air", map[string]any{"intent": "ON", "device": "lab ventilation"})
+	if o.Status != "failed" || o.Text != "No rule took the command." {
+		t.Fatalf("after %s: %+v", time.Since(t0).Round(time.Millisecond), o)
+	}
+	if took := time.Since(t0); took > 3*time.Second {
+		t.Fatalf("answered only after %s", took)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(said, "air failed: No rule took the command.") {
 		t.Fatalf("the reasoning: %q", said)
 	}
 }

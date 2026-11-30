@@ -42,7 +42,8 @@ type Device interface {
 	Do(kind, role, op string, value any) bool
 }
 
-// Outcome is a call's answer: done | refused | error | pending, with the rule's words.
+// Outcome is a call's answer: done | refused | failed (no rule took it) | expired | cancelled | error | pending, with
+// the rule's words.
 type Outcome struct {
 	Status string `json:"status"`
 	Text   string `json:"text"`
@@ -100,7 +101,9 @@ type Service struct {
 	hashes  map[string]string
 }
 
-var final = map[string]bool{"done": true, "refused": true, "expired": true, "cancelled": true}
+// final are the statuses that end a call, as the replier's and the agents' own (dagent, agent): failed too, a command
+// no rule took (it was missing here: the call waited out its context, and its failure was never told).
+var final = map[string]bool{"done": true, "refused": true, "failed": true, "expired": true, "cancelled": true}
 
 // Open builds the packages' images (metisc --link) and starts the agents.
 func Open(o Options) (*Service, error) {
