@@ -290,7 +290,7 @@ func TestTodaysDomainsLifted(t *testing.T) {
 	}
 	offers := 0
 	owner := map[string]string{"lights": "home-assistant", "air": "home-assistant", "media": "home-assistant", "comfort": "home-assistant",
-		"scenes": "home-assistant", "agenda": "google-services", "timers": "persona", "music": "persona", "habits": "persona", "glow": "persona",
+		"scenes": "home-assistant", "agenda": "google-services", "timers": "persona", "music": "persona", "habits": "persona", "glow": "home-assistant",
 		"temperament": "persona", "escalate": "persona"}
 	for _, p := range []string{"lights", "air", "media", "comfort", "scenes", "timers", "agenda", "music", "habits", "glow", "temperament", "escalate"} {
 		dir := filepath.Join(tmp, "devices", p)
