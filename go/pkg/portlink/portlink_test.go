@@ -1,6 +1,7 @@
 package portlink
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -345,14 +346,13 @@ func TestATimerKeepsItsPurposeAndLength(t *testing.T) {
 	}
 }
 
-// An act that cannot be taken back is held until the director agrees; one that can goes ahead at once. In both, the
-// director gets its copy at the input, before the plugin is called.
-func TestAnIrreversibleActWaitsForTheDirector(t *testing.T) {
+// The director gets its copy at the input, before the plugin is called, whatever the act's mark.
+func TestTheDirectorsCopyComesFirst(t *testing.T) {
 	for _, effects := range []string{"state", "world"} {
 		l, _ := newLink(t, true)
 		l.Plugins["kitchen"].Bridge.Effects = effects
-		if _, err := l.Person("start", "procedure", "owner", Frame{"recipe": "pancakes"}); err != nil {
-			t.Fatal(err)
+		if o, err := l.Person("start", "procedure", "owner", Frame{"recipe": "pancakes"}); err != nil || o.Status != "confirmed" {
+			t.Fatalf("effects %s: %+v %v", effects, o, err)
 		}
 		copyAt, callAt := -1, -1
 		for i, c := range l.Journal {
@@ -366,16 +366,104 @@ func TestAnIrreversibleActWaitsForTheDirector(t *testing.T) {
 		if copyAt < 0 || callAt < 0 || copyAt > callAt {
 			t.Errorf("effects %s: the director's copy at %d, the plugin's call at %d", effects, copyAt, callAt)
 		}
-		// the director made to disagree: a held act does not happen, a free one already has
-		l2, _ := newLink(t, true)
-		l2.Plugins["kitchen"].Bridge.Effects = effects
-		l2.Director.Close() // its runtime gone: it cannot agree
-		_, err := l2.Person("start", "procedure", "owner", Frame{"recipe": "pancakes"})
-		if err == nil {
-			t.Errorf("effects %s: a director that cannot answer, and no error", effects)
+	}
+}
+
+// A director that FAILS (an error, not a "no") fails every act, the easily taken back too: its own outcome, with the
+// act and class, and no plugin call (the user, 2026-12-01).
+func TestADirectorThatFailsFailsEveryAct(t *testing.T) {
+	for _, effects := range []string{"state", "world"} {
+		l, _ := newLink(t, true)
+		l.Plugins["kitchen"].Bridge.Effects = effects
+		l.Director.Close() // its runtime gone
+		o, err := l.Person("start", "procedure", "owner", Frame{"recipe": "pancakes"})
+		if err != nil || o.Status != "failed" || o.Reason != "director_failed" || o.Act != "start" || o.Class != "procedure" {
+			t.Errorf("effects %s: %+v %v", effects, o, err)
 		}
-		if phase(t, l2) != "idle" {
-			t.Errorf("effects %s: the director could not answer, and the recipe is %s", effects, phase(t, l2))
+		if phase(t, l) != "idle" || l.Beats["kitchen"] != 0 {
+			t.Errorf("effects %s: the director failed, and the recipe is %s after %d beats", effects, phase(t, l), l.Beats["kitchen"])
+		}
+		if _, _, err := l.Ask("owner", "kitchen", "kitchen", "COOK", Frame{"recipe": "pancakes"}); !errors.Is(err, ErrDirectorFailed) {
+			t.Errorf("effects %s: Ask with a failed director: %v", effects, err)
 		}
 	}
 }
+
+// Ask and Done: the same gate in two steps, for a host that carries the act out itself. The choice is made once;
+// the director hears of the act only when it is done; a second Done, and a late one, change nothing.
+func TestAskThenDone(t *testing.T) {
+	l, _ := newLink(t, true)
+	tk, o, err := l.Ask("owner", "kitchen", "kitchen", "COOK", Frame{"recipe": "pancakes"})
+	if err != nil || o.Status != "admitted" || tk.Act != "start" || tk.Class != "procedure" || tk.Proc == "" || tk.Held {
+		t.Fatalf("ask: %+v %+v %v", tk, o, err)
+	}
+	if l.Beats["kitchen"] != 0 {
+		t.Errorf("Ask ran the plugin: %d beats", l.Beats["kitchen"])
+	}
+	noted := func() int {
+		n := 0
+		for _, c := range l.Journal {
+			if c.To == "director" && c.What == "noted(start,procedure)" {
+				n++
+			}
+		}
+		return n
+	}
+	if noted() != 0 {
+		t.Errorf("the director heard noted before the act was done")
+	}
+	if err := l.Done(tk, Outcome{Status: "confirmed"}); err != nil || noted() != 1 {
+		t.Errorf("done: %v, noted %d times", err, noted())
+	}
+	if err := l.Done(tk, Outcome{Status: "confirmed"}); err != nil || noted() != 1 {
+		t.Errorf("a second Done: %v, noted %d times", err, noted())
+	}
+	// a start that is not done: its procedure is undone
+	tk2, _, _ := l.Ask("owner", "kitchen", "kitchen", "COOK", Frame{"recipe": "soup"})
+	if err := l.Done(tk2, Outcome{Status: "declined", Reason: "cannot"}); err != nil {
+		t.Fatal(err)
+	}
+	stop, o, _ := l.Ask("owner", "kitchen", "kitchen", "STOP", Frame{})
+	if o.Status != "admitted" || stop.Proc != tk.Proc {
+		t.Errorf("after an undone start, the stop is for %q, not the first procedure %q: %+v", stop.Proc, tk.Proc, o)
+	}
+	// who may ask, and what is no act
+	if _, o, _ := l.Ask("", "kitchen", "kitchen", "COOK", Frame{}); o.Status != "declined" || o.Reason != "not_allowed" {
+		t.Errorf("nobody asked: %+v", o)
+	}
+	if _, o, _ := l.Ask("visitor", "kitchen", "kitchen", "STOP", Frame{}); o.Status != "declined" {
+		t.Errorf("a visitor stops the recipe: %+v", o)
+	}
+	if r, o, _ := l.Ask("owner", "kitchen", "kitchen", "READY", Frame{}); o.Status != "admitted" || !r.Read {
+		t.Errorf("an own verb marked state: %+v %+v", r, o)
+	}
+	if _, o, _ := l.Ask("owner", "kitchen", "pantry", "COOK", Frame{}); o.Reason != "no_plugin" {
+		t.Errorf("another domain's name: %+v", o)
+	}
+}
+
+// One timer for one wait: a second start for the same wait is declined as already.
+func TestAWaitHasOneTimer(t *testing.T) {
+	l, _ := newLink(t, true)
+	said := 0
+	l.Propose = func(Note) (string, string, bool) { said++; return "", "", false } // the model says: nothing
+	must(t, first(l.Person("start", "procedure", "owner", Frame{"recipe": "pancakes"})), nil, "confirmed", "")
+	l.Call("kitchen", "READY", Frame{}, "its card")
+	l.Person("next", "procedure", "owner", Frame{})
+	l.Person("next", "procedure", "owner", Frame{})
+	if phase(t, l) != "holding" || len(l.Notes) != 1 {
+		t.Fatalf("CONTROL: %s, %d notes", phase(t, l), len(l.Notes))
+	}
+	n := l.Notes[0]
+	if _, err := l.NextSlot(); err != nil || len(l.Running) != 1 {
+		t.Fatalf("the bridge's must: %v, %d timers", err, len(l.Running))
+	}
+	l.mu.Lock()
+	o, err := l.admit("start", "timer", "agent", n.Frame, "again")
+	l.mu.Unlock()
+	if err != nil || o.Reason != "already" || len(l.Running) != 1 {
+		t.Errorf("a second timer for the same wait: %+v %v, %d run", o, err, len(l.Running))
+	}
+}
+
+func first(o Outcome, err error) Outcome { return o }

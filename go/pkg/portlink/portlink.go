@@ -236,6 +236,8 @@ type Offer struct {
 	Then string `yaml:"then"`
 	// Where: the frame this offer is for (a key's value, or "*" for any value); none: the default for its act and class
 	Where map[string]string `yaml:"where"`
+	// Effects: this act's own mark (world | state), when it differs from the bridge's (each act is marked on its own)
+	Effects string `yaml:"effects"`
 }
 
 // fits: the frame meets the offer's condition.
@@ -271,15 +273,32 @@ type Bridge struct {
 	Reasons map[string]string   `yaml:"reasons"`
 	Kind    string              `yaml:"kind"` // reads | replays: a bridge that offers and asks nothing says which
 	// Effects: world (its acts move something outside: held until the director agrees, confirmed by a reading) | state
-	Effects  string                       `yaml:"effects"`
-	Confirms map[string]map[string]string `yaml:"confirms"`
-	Ends     []string                     `yaml:"ends"` // its outcomes that end a procedure
+	Effects string `yaml:"effects"`
+	// OwnEffects: an own verb's mark, when it differs from the bridge's
+	OwnEffects map[string]string            `yaml:"own_effects"`
+	Confirms   map[string]map[string]string `yaml:"confirms"`
+	Ends       []string                     `yaml:"ends"` // its outcomes that end a procedure
 
 	Verbs map[string]string `yaml:"-"` // intent verb → its command atom (intent.yaml's map)
 }
 
 // Reasons are the link's own, fixed.
-var Reasons = []string{"already", "cannot", "unreachable", "not_allowed", "unconfirmed", "no_plugin", "ambiguous"}
+var Reasons = []string{"already", "cannot", "unreachable", "not_allowed", "unconfirmed", "no_plugin", "ambiguous", "held", "director_failed"}
+
+// effectsOf: an offer's mark: its own, else the bridge's. Anything but "state" is held.
+func (b *Bridge) effectsOf(o Offer) string {
+	if o.Effects != "" {
+		return o.Effects
+	}
+	return b.Effects
+}
+
+func (b *Bridge) effectsOfOwn(verb string) string {
+	if e := b.OwnEffects[verb]; e != "" {
+		return e
+	}
+	return b.Effects
+}
 
 // ReadBridge reads a plugin domain's bridge and checks it as an install would: against the persona's vocabulary and
 // tables, and against the domain's own intents and rules. The reasons it is refused; none when it is accepted.
@@ -376,8 +395,16 @@ func ReadBridge(v *Vocab, dir string) (*Bridge, []string, error) {
 		if o.Then != "" && !produces(strings.SplitN(cmd, "(", 2)[0], o.Then) {
 			why = append(why, fmt.Sprintf("offers: '%s' is said to lead to '%s', and no rule of intent %s does", o.Act, o.Then, o.Intent))
 		}
-		if b.Effects == "world" && b.Confirms[o.Act] == nil {
-			why = append(why, fmt.Sprintf("effects: world, and act '%s' has no confirming reading", o.Act))
+		switch b.effectsOf(o) {
+		case "state":
+		case "world":
+			if b.Confirms[o.Act] == nil {
+				why = append(why, fmt.Sprintf("effects: world, and act '%s' has no confirming reading", o.Act))
+			}
+		case "":
+			why = append(why, fmt.Sprintf("offers: '%s' on a %s does not say its effects (world or state): it would never be held", o.Act, o.Class))
+		default:
+			why = append(why, fmt.Sprintf("offers: '%s': effects '%s' is neither world nor state", o.Act, b.effectsOf(o)))
 		}
 	}
 	if b.Effects != "" && b.Effects != "world" && b.Effects != "state" {
