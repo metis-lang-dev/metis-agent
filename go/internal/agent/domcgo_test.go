@@ -8,6 +8,7 @@ package agent
 
 import (
 	"encoding/json"
+	"github.com/metis-lang-dev/metis-agent/go/internal/dagent"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,6 +73,10 @@ func TestCgoKernelIsPys(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer py.Close()
+	const run = "the-test's-run"
+	newID := dagent.NewRunID
+	dagent.NewRunID = func() string { return run }
+	defer func() { dagent.NewRunID = newID }()
 	cg, err := StartDomainCgo("agents", argv, pyDir, CgoEnv{Root: root, Python: python})
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +113,7 @@ func TestCgoKernelIsPys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("line %d cgo: %v", i, err)
 		}
-		if !reflect.DeepEqual(scrubTook(want), scrubTook(got)) {
+		if !reflect.DeepEqual(withRun(want, run), got) {
 			wb, _ := json.Marshal(want)
 			gb, _ := json.Marshal(got)
 			t.Fatalf("line %d %v:\n py  %s\n cgo %s", i, ln, wb, gb)
@@ -118,6 +123,37 @@ func TestCgoKernelIsPys(t *testing.T) {
 	t.Logf("%d lines, %d replies parsed-JSON equal (py's process | the cgo kernel)", len(lines), n)
 }
 
-// scrubTook drops what is the process's and not the agent's: none so far
-// (the replies carry no times on the template seat with no narrator).
-func scrubTook(rs []map[string]any) []map[string]any { return rs }
+// withRun is py's replies with the one field only this kernel has: each ref that names a row (it has a seq) names its
+// run too (dagent's why-cone). Nothing is dropped, so a run that is missing, another, or anywhere else still differs.
+func withRun(rs []map[string]any, run string) []map[string]any {
+	var add func(v any) any
+	add = func(v any) any {
+		switch v := v.(type) {
+		case map[string]any:
+			out := make(map[string]any, len(v)+1)
+			for k, x := range v {
+				x = add(x)
+				if r, ok := x.(map[string]any); ok && k == "ref" && r["seq"] != nil {
+					r["run"] = run
+				}
+				out[k] = x
+			}
+			return out
+		case []any:
+			out := make([]any, len(v))
+			for i, x := range v {
+				out[i] = add(x)
+			}
+			return out
+		}
+		return v
+	}
+	if rs == nil { // no reply is null, and not an empty list
+		return nil
+	}
+	out := make([]map[string]any, len(rs))
+	for i, r := range rs {
+		out[i] = add(r).(map[string]any)
+	}
+	return out
+}
