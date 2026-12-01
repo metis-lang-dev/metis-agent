@@ -89,7 +89,13 @@ func newLink(t *testing.T, install bool) (*Link, *cook) {
 				}
 				return out
 			},
-			Advanced: func() { c.at++ }}
+			Advanced: func() { c.at++ },
+			Report: func(when string) Frame { // the kitchen's host: how long this step rests
+				if when == "wait_begun" {
+					return Frame{"minutes": "20"}
+				}
+				return nil
+			}}
 	}
 	return l, c
 }
@@ -305,5 +311,71 @@ func TestTodaysDomainsLifted(t *testing.T) {
 	}
 	if offers != 41 {
 		t.Errorf("offers: %d, want 41", offers)
+	}
+}
+
+// A timer keeps what it is for and how long it runs; only its own ring resumes the recipe.
+func TestATimerKeepsItsPurposeAndLength(t *testing.T) {
+	l, _ := newLink(t, true)
+	run := func(o Outcome, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(l.Person("start", "procedure", "owner", Frame{"recipe": "pancakes"}))
+	run(l.Call("kitchen", "READY", Frame{}, "its card"))
+	run(l.Person("next", "procedure", "owner", Frame{}))
+	run(l.Person("next", "procedure", "owner", Frame{}))
+	run(l.Person("start", "timer", "owner", Frame{"what": "tea", "minutes": "4"}))
+	if len(l.Running) != 2 || l.Running[0].Minutes != "20" || l.Running[0].For == "" || l.Running[1].For != "" || l.Running[1].Minutes != "4" {
+		t.Fatalf("her timers: %+v", l.Running)
+	}
+	if err := l.TimerDueID(l.Running[1].ID); err != nil { // the tea
+		t.Fatal(err)
+	}
+	if phase(t, l) != "holding" {
+		t.Fatalf("the tea's ring resumed the recipe: %s", phase(t, l))
+	}
+	if err := l.TimerDueID(l.Running[0].ID); err != nil { // the batter
+		t.Fatal(err)
+	}
+	if phase(t, l) != "cooking" {
+		t.Fatalf("its own ring did not resume it: %s", phase(t, l))
+	}
+}
+
+// An act that cannot be taken back is held until the director agrees; one that can goes ahead at once. In both, the
+// director gets its copy at the input, before the plugin is called.
+func TestAnIrreversibleActWaitsForTheDirector(t *testing.T) {
+	for _, effects := range []string{"state", "world"} {
+		l, _ := newLink(t, true)
+		l.Plugins["kitchen"].Bridge.Effects = effects
+		if _, err := l.Person("start", "procedure", "owner", Frame{"recipe": "pancakes"}); err != nil {
+			t.Fatal(err)
+		}
+		copyAt, callAt := -1, -1
+		for i, c := range l.Journal {
+			if c.To == "director" && c.What == "asked(start,procedure)" && copyAt < 0 {
+				copyAt = i
+			}
+			if c.To == "kitchen" && c.What == "COOK" && callAt < 0 {
+				callAt = i
+			}
+		}
+		if copyAt < 0 || callAt < 0 || copyAt > callAt {
+			t.Errorf("effects %s: the director's copy at %d, the plugin's call at %d", effects, copyAt, callAt)
+		}
+		// the director made to disagree: a held act does not happen, a free one already has
+		l2, _ := newLink(t, true)
+		l2.Plugins["kitchen"].Bridge.Effects = effects
+		l2.Director.Close() // its runtime gone: it cannot agree
+		_, err := l2.Person("start", "procedure", "owner", Frame{"recipe": "pancakes"})
+		if err == nil {
+			t.Errorf("effects %s: a director that cannot answer, and no error", effects)
+		}
+		if phase(t, l2) != "idle" {
+			t.Errorf("effects %s: the director could not answer, and the recipe is %s", effects, phase(t, l2))
+		}
 	}
 }

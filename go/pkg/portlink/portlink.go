@@ -71,6 +71,17 @@ func (m *Member) Counts() (map[string]int, error) {
 // Beat asserts the atoms, steps the rules to quiescence, and gives the rules fired and the state after. A beat that
 // does not settle in 64 steps is an error.
 func (m *Member) Beat(atoms ...string) (fired []string, state map[string]int, err error) {
+	snap, serr := m.P.Snapshot()
+	if serr != nil {
+		return nil, nil, fmt.Errorf("%s: %w", m.Name, serr)
+	}
+	defer func() { // a beat that fails leaves the member as it was before it
+		if err != nil {
+			if rerr := m.P.Restore(snap); rerr != nil {
+				err = fmt.Errorf("%w (and its state could not be restored: %v)", err, rerr)
+			}
+		}
+	}()
 	if len(atoms) > 0 {
 		lines := make([]string, len(atoms))
 		for i, a := range atoms {
@@ -221,6 +232,8 @@ type Offer struct {
 	Act    string `yaml:"act"`
 	Class  string `yaml:"class"`
 	Intent string `yaml:"intent"`
+	// Then: an atom of the domain that holds once the act is done (the act's contract: checked against the rules)
+	Then string `yaml:"then"`
 	// Where: the frame this offer is for (a key's value, or "*" for any value); none: the default for its act and class
 	Where map[string]string `yaml:"where"`
 }
@@ -240,6 +253,10 @@ type Ask struct {
 	When  string `yaml:"when"`
 	Act   string `yaml:"act"`
 	Class string `yaml:"class"`
+	// Frame: what rides with the request (a key → where the plugin's host finds it; "this" is the procedure it is for)
+	Frame map[string]string `yaml:"frame"`
+	// Must: the report has to be acted on (a wait with no timer never ends): if the model passes it over, this ask is used
+	Must bool `yaml:"must"`
 }
 
 // Bridge is a plugin domain's ontology.yaml.
@@ -253,6 +270,10 @@ type Bridge struct {
 	Words   map[string][]string `yaml:"words"`
 	Reasons map[string]string   `yaml:"reasons"`
 	Kind    string              `yaml:"kind"` // reads | replays: a bridge that offers and asks nothing says which
+	// Effects: world (its acts move something outside: held until the director agrees, confirmed by a reading) | state
+	Effects  string                       `yaml:"effects"`
+	Confirms map[string]map[string]string `yaml:"confirms"`
+	Ends     []string                     `yaml:"ends"` // its outcomes that end a procedure
 
 	Verbs map[string]string `yaml:"-"` // intent verb → its command atom (intent.yaml's map)
 }
@@ -300,6 +321,16 @@ func ReadBridge(v *Vocab, dir string) (*Bridge, []string, error) {
 	for _, m := range regexp.MustCompile(`(?m)^pred (\w+)`).FindAllStringSubmatch(src, -1) {
 		preds[m[1]] = true
 	}
+	state := map[string]bool{} // the domain's own state (an invariant's members): never a report
+	for _, m := range regexp.MustCompile(`(?m)^invariant \w+ \(([^)]*)\)`).FindAllStringSubmatch(src, -1) {
+		for _, a := range strings.Fields(m[1]) {
+			state[a] = true
+		}
+	}
+	// produces: some rule that takes the atom leaves the other
+	produces := func(takes, leaves string) bool {
+		return regexp.MustCompile(`(?m)^\s*\w+ \[\w+\] :[^\n]*\b` + regexp.QuoteMeta(takes) + `\b[^\n]*-o[^\n]*\b` + regexp.QuoteMeta(leaves) + `\b`).MatchString(src)
+	}
 	var why []string
 	for _, k := range []string{"vocab", "intent"} {
 		if b.Speaks[k] != v.Speaks[k] {
@@ -327,9 +358,34 @@ func ReadBridge(v *Vocab, dir string) (*Bridge, []string, error) {
 		}
 		return true
 	}
+	seen := map[string]bool{}
 	for _, o := range b.Offers {
-		if known("offers", o.Act, o.Class) && b.Verbs[o.Intent] == "" {
+		key := fmt.Sprint(o.Act, " ", o.Class, " ", o.Where)
+		if seen[key] {
+			why = append(why, fmt.Sprintf("offers: '%s' on a %s is offered twice for the same frame", o.Act, o.Class))
+		}
+		seen[key] = true
+		if !known("offers", o.Act, o.Class) {
+			continue
+		}
+		cmd := b.Verbs[o.Intent]
+		if cmd == "" {
 			why = append(why, fmt.Sprintf("offers: '%s' maps to intent '%s', which the domain does not have", o.Act, o.Intent))
+			continue
+		}
+		if o.Then != "" && !produces(strings.SplitN(cmd, "(", 2)[0], o.Then) {
+			why = append(why, fmt.Sprintf("offers: '%s' is said to lead to '%s', and no rule of intent %s does", o.Act, o.Then, o.Intent))
+		}
+		if b.Effects == "world" && b.Confirms[o.Act] == nil {
+			why = append(why, fmt.Sprintf("effects: world, and act '%s' has no confirming reading", o.Act))
+		}
+	}
+	if b.Effects != "" && b.Effects != "world" && b.Effects != "state" {
+		why = append(why, fmt.Sprintf("effects: '%s' is neither world nor state", b.Effects))
+	}
+	for _, e := range b.Ends {
+		if !preds[e] {
+			why = append(why, fmt.Sprintf("ends: '%s' is not something the domain produces", e))
 		}
 	}
 	for _, a := range b.Asks {
@@ -341,6 +397,8 @@ func ReadBridge(v *Vocab, dir string) (*Bridge, []string, error) {
 		}
 		if !preds[a.When] {
 			why = append(why, fmt.Sprintf("asks: '%s' is not something the domain produces", a.When))
+		} else if state[a.When] {
+			why = append(why, fmt.Sprintf("asks: '%s' is the domain's own state, not a report", a.When))
 		}
 	}
 	for _, verb := range b.Own {
