@@ -492,12 +492,14 @@ func (s *Service) reply(r map[string]any) {
 			o := Outcome{"error", fmt.Sprint(r["error"])}
 			ch <- o
 			delete(s.pending, id)
-			s.ended(id, o)
+			s.ended(id, "", o)
 		case kind == "result" && final[status]:
 			o := Outcome{status, text}
+			ref, _ := r["ref"].(map[string]any)
+			rule, _ := ref["event"].(string)
 			ch <- o
 			delete(s.pending, id)
-			s.ended(id, o)
+			s.ended(id, rule, o)
 		}
 	}
 }

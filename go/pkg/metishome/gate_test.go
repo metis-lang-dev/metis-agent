@@ -20,6 +20,7 @@ type fakeGate struct {
 	doneErr error
 	asked   []Request
 	ended   []string
+	rules   []string
 }
 
 func (g *fakeGate) Ask(q Request) (Verdict, error) {
@@ -34,6 +35,7 @@ func (g *fakeGate) Done(q Request, v Verdict, o Outcome) error {
 	defer g.mu.Unlock()
 	tok, _ := v.Token.(string)
 	g.ended = append(g.ended, q.ID+" "+tok+" "+o.Status)
+	g.rules = append(g.rules, q.Rule)
 	return g.doneErr
 }
 
@@ -209,7 +211,7 @@ func TestARequestWithNoOutcomeExpires(t *testing.T) {
 	s.mu.Lock()
 	s.sweep(time.Now())
 	s.sweep(time.Now())
-	s.ended(id, Outcome{"done", "late"})
+	s.ended(id, "", Outcome{"done", "late"})
 	left, late := len(s.passed), len(s.expired)
 	s.mu.Unlock()
 	if e := g.ends(); len(e) != 1 || e[0] != id+" tok expired" || left != 0 || late != 0 {
@@ -433,6 +435,31 @@ func TestAYesThatIsLateOrNotAllowedSendsNothing(t *testing.T) {
 		}
 		if len(s.Doubts()) != 0 || len(s.pending) != 0 || len(s.passed) != 0 {
 			t.Errorf("%s: %d doubts, %d pending, %d passed", c.role, len(s.Doubts()), len(s.pending), len(s.passed))
+		}
+	}
+}
+
+// The gate hears which rule ended the request and the device it chose, done or refused; at Ask there is no rule yet.
+func TestTheGateHearsTheRuleAndWhatItChose(t *testing.T) {
+	g := &fakeGate{ask: pass}
+	s, dev, _ := gated(t, g)
+	defer beating(s)()
+	first, second := on(s, "owner", 5*time.Second), on(s, "owner", 5*time.Second)
+	if first.Status != "done" || second.Status != "refused" || dev.count() == 0 {
+		t.Fatalf("CONTROL: want done, then refused as it is on already: %+v, %+v", first, second)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	t.Logf("rules: %q", g.rules)
+	if len(g.rules) != 2 || !strings.Contains(g.rules[0], "[U=u") || !strings.Contains(g.rules[1], "[U=u") || g.rules[0] == g.rules[1] {
+		t.Errorf("rules: %q", g.rules)
+	}
+	if a, b := strings.SplitN(g.rules[0], "[", 2), strings.SplitN(g.rules[1], "[", 2); len(a) == 2 && len(b) == 2 && a[1] != b[1] {
+		t.Errorf("one unit, two bindings: %q", g.rules)
+	}
+	for _, q := range g.asked {
+		if q.Rule != "" {
+			t.Errorf("a rule before any fired: %+v", q)
 		}
 	}
 }

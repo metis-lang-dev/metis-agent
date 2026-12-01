@@ -22,8 +22,9 @@ type Gate struct {
 }
 
 type sentTicket struct {
-	t  Ticket
-	at time.Time
+	t    Ticket
+	rule string // the rule that did it, with the device it chose
+	at   time.Time
 }
 
 // Everybody asks as the owner.
@@ -152,15 +153,16 @@ func (g *Gate) Done(q metishome.Request, v metishome.Verdict, o metishome.Outcom
 	if t.Read || g.L.noted(t) {
 		return g.L.Done(t, Outcome{Status: "confirmed"})
 	}
-	g.sent = append(g.sent, sentTicket{t, g.L.now()})
+	g.sent = append(g.sent, sentTicket{t, q.Rule, g.L.now()})
 	return g.L.Done(t, Outcome{Status: "sent"})
 }
 
-// Shown: a reading showed that the sent acts which match happened. → how many.
-func (g *Gate) Shown(match func(Ticket, Frame) bool) (n int, err error) {
+// Shown: a reading showed that the sent acts which match happened. match is given the rule that did the act, with the
+// device it chose ("light_on[L=l1]"), and when it was sent: a reading from before that shows nothing. → how many.
+func (g *Gate) Shown(match func(t Ticket, rule string, sent time.Time) bool) (n int, err error) {
 	still := g.sent[:0]
 	for _, s := range g.sent {
-		if !match(s.t, g.L.frame(s.t)) {
+		if !match(s.t, s.rule, s.at) {
 			still = append(still, s)
 			continue
 		}
@@ -178,15 +180,6 @@ func (l *Link) Note(what, cause string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.log("host", "link", what, cause)
-}
-
-func (l *Link) frame(t Ticket) Frame {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if tk := l.tickets[t.ID]; tk != nil {
-		return tk.f.with("plugin", tk.Plugin)
-	}
-	return Frame{}
 }
 
 func (l *Link) noted(t Ticket) bool {

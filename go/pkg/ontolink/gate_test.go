@@ -97,11 +97,15 @@ func TestDoneIsOnlySentUntilAReadingShowsIt(t *testing.T) {
 	q := req("t1", "owner", "air", "ON", map[string]any{"device": "u1"})
 	v, err := g.Ask(q)
 	r.control("airing may begin", err == nil && v.OK)
+	q.Args["device"] = "the other one" // the words say nothing of which unit it was
+	q.Rule = "air_on[U=u1]"
 	if err := g.Done(q, v, metishome.Outcome{Status: "done"}); err != nil || r.going("airing") != 0 {
 		t.Fatalf("after done: %v, going %d", err, r.going("airing"))
 	}
-	at := func(dev string) func(Ticket, Frame) bool {
-		return func(tk Ticket, f Frame) bool { return tk.Class == "airing" && f["device"] == dev }
+	at := func(dev string) func(Ticket, string, time.Time) bool {
+		return func(tk Ticket, rule string, sent time.Time) bool {
+			return tk.Class == "airing" && strings.HasSuffix(rule, "[U="+dev+"]") && !sent.IsZero()
+		}
 	}
 	if n, err := g.Shown(at("u2")); n != 0 || err != nil || r.going("airing") != 0 {
 		t.Errorf("another unit's reading: %d %v, going %d", n, err, r.going("airing"))
@@ -143,7 +147,7 @@ func TestWhatIsNotDoneOrNeverShownIsNotNoted(t *testing.T) {
 	if err := g.Beat(); err != nil || len(g.sent) != 0 || len(r.tickets) != 0 {
 		t.Errorf("after GateWait: %v, %d sent, %d tickets", err, len(g.sent), len(r.tickets))
 	}
-	if n, _ := g.Shown(func(Ticket, Frame) bool { return true }); n != 0 || r.going("airing") != 0 {
+	if n, _ := g.Shown(func(Ticket, string, time.Time) bool { return true }); n != 0 || r.going("airing") != 0 {
 		t.Errorf("a reading too late: %d, going %d", n, r.going("airing"))
 	}
 }

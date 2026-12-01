@@ -26,6 +26,10 @@ import (
 type Request struct {
 	ID, Role, Domain, Verb string
 	Args                   map[string]any
+	// Rule, in Done only: the rule that ended the request, with what it bound ("air_on[U=u1]"), as the package's
+	// reply names it. It says which device the rules chose: the words of Args are never matched again. "": no rule
+	// said how it ended (it expired, or an error).
+	Rule string
 }
 
 // Verdict is the gate's answer. Not OK: the request goes no further, and Text says why. Token is the gate's own, given
@@ -269,7 +273,7 @@ func (s *Service) askGate(q Request) (o *Outcome, busy bool) {
 
 // ended tells the gate, once, how a request it let through ended. Its failure here undoes nothing: the outcome stands,
 // and the failure is told. Under s.mu.
-func (s *Service) ended(id string, o Outcome) {
+func (s *Service) ended(id, rule string, o Outcome) {
 	p, ok := s.passed[id]
 	if !ok {
 		if q, was := s.expired[id]; was {
@@ -279,6 +283,7 @@ func (s *Service) ended(id string, o Outcome) {
 		return
 	}
 	delete(s.passed, id)
+	p.q.Rule = rule
 	if err := guarded("the gate", func() error { return s.o.Gate.Done(p.q, p.v, o) }); err != nil {
 		s.gateRow("not-told", p.q, err.Error())
 		text := fmt.Sprintf("%s %s ended as %s, but the part of me that keeps track of it was not told.", p.q.Domain, p.q.Verb, o.Status)
@@ -299,7 +304,7 @@ func (s *Service) sweep(now time.Time) {
 	sort.Slice(ids, func(i, j int) bool { return s.passed[ids[i]].at.Before(s.passed[ids[j]].at) })
 	for _, id := range ids {
 		q := s.passed[id].q
-		s.ended(id, Outcome{"expired", "no outcome came"})
+		s.ended(id, "", Outcome{"expired", "no outcome came"})
 		if len(s.expired) >= 256 { // only to name a late outcome: not a memory
 			s.expired = map[string]Request{}
 		}
