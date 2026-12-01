@@ -66,6 +66,11 @@ jobs:
         with:
           repository: metis-lang-dev/metis-catalog
           path: metis-catalog
+      - name: Checkout metis-worlds (public; go.mod replaces the semantic world by ../../metis-worlds, as in ci.yml)
+        uses: actions/checkout@v4
+        with:
+          repository: metis-lang-dev/metis-worlds
+          path: metis-worlds
       - name: Checkout metis-lang at the pin (public; the runtime internal/rt binds)
         uses: actions/checkout@v4
         with:
