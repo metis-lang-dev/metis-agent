@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -180,12 +181,12 @@ func TestDirectorQuestionsLeaveOtherConesAlone(t *testing.T) {
 	}
 	s.Beat()
 	left2, err := s.Question(owns, keep, "asker(guest)", "asked(open,lock)")
-	if err != nil || contains(left2, "go(open,lock)") || len(left2) == 0 {
-		t.Fatalf("a guest asks to open the lock: %v, err %v (want an answer that is not go)", left2, err)
+	if err != nil || !contains(left2, "turned_away(open,lock)") || contains(left2, "asked(open,lock)") {
+		t.Fatalf("a guest asks to open the lock: %v, err %v (want turned_away(open,lock), and nothing unanswered)", left2, err)
 	}
 	s.Beat()
 	after := s.Why("air", r.Run, r.Seq, r.Event, WhyStopRule{})
-	if after.Status != before.Status || len(after.Entries) != len(before.Entries) || len(after.Stops) != len(before.Stops) {
+	if !reflect.DeepEqual(after, before) {
 		t.Fatalf("the questions changed the cone:\n before %+v\n after  %+v", before, after)
 	}
 	t.Logf("asked: %v, then %v; the cone of %s row %d is the same", left, left2, r.Event, r.Seq)
