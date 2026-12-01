@@ -1,0 +1,230 @@
+package ontolink
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/metis-lang-dev/metis-agent/go/pkg/metishome"
+)
+
+// gateRig: the gate on the real director, asked as the service would ask it.
+func gateRig(t *testing.T) (*rig, *Gate, *[]string) {
+	r := newRig(t)
+	real := r.D
+	g, err := NewGate(r.Link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := &[]string{}
+	g.Attach(func(owns, keep func(string) bool, atoms ...string) ([]string, error) {
+		for _, a := range atoms {
+			if !owns(a) {
+				t.Errorf("%s was put in and is not the ontology's", a)
+			}
+		}
+		for _, p := range routing {
+			if owns(p+"(lights)") || owns(p) {
+				t.Errorf("the gate owns %s, which is routing", p)
+			}
+		}
+		if !owns("going(music)") || !keep("going(music)") || keep("asked(begin,music)") {
+			t.Error("owns and keep: want going(..) kept and nothing else")
+		}
+		*asked = append(*asked, strings.Join(atoms, " "))
+		return real.Question(atoms...)
+	})
+	g.As = Everybody
+	return r, g, asked
+}
+
+func req(id, role, domain, verb string, args map[string]any) metishome.Request {
+	return metishome.Request{ID: id, Role: role, Domain: domain, Verb: verb, Args: args}
+}
+
+func TestTheGateAsksAsTheOwnerAndKeepsWhereItCameFrom(t *testing.T) {
+	r, g, asked := gateRig(t)
+	q := req("t1", "visitor", "music", "PLAY", map[string]any{"what": "jazz"})
+	if v, err := g.Ask(q); err != nil || !v.OK {
+		t.Fatalf("%+v %v", v, err)
+	}
+	if len(*asked) != 1 || !strings.Contains((*asked)[0], "asker(owner)") {
+		t.Errorf("asked %q", *asked)
+	}
+	found := false
+	for _, c := range r.Journal {
+		found = found || strings.Contains(c.What, `came from "visitor", asked as "owner"`)
+	}
+	if !found {
+		t.Error("where it came from is not journaled")
+	}
+	g.As = nil // CONTROL: without it, somebody unknown is nobody
+	n := len(*asked)
+	if v, err := g.Ask(req("t2", "", "music", "PLAY", nil)); err != nil || v.OK || !v.Until.IsZero() || len(*asked) != n {
+		t.Errorf("nobody: %+v %v", v, err)
+	}
+}
+
+func TestWhatHasNoBridgeIsNotPassed(t *testing.T) {
+	_, g, asked := gateRig(t)
+	if v, err := g.Ask(req("t1", "owner", "situations", "X", nil)); err != nil || v.OK || v.Text == "" || len(*asked) != 0 {
+		t.Errorf("%+v %v, asked %q", v, err, *asked)
+	}
+}
+
+func TestABusyOrFailedDirectorIsNotAnAnswer(t *testing.T) {
+	r, g, _ := gateRig(t)
+	for _, c := range []struct{ fail, want, not error }{
+		{metishome.ErrDirectorBusy, metishome.ErrDirectorBusy, ErrDirectorFailed},
+		{metishome.ErrDirectorFailed, ErrDirectorFailed, metishome.ErrDirectorBusy},
+	} {
+		g.Attach(func(_, _ func(string) bool, _ ...string) ([]string, error) { return nil, c.fail })
+		if v, err := g.Ask(req("t1", "owner", "music", "PLAY", nil)); v.OK || !errors.Is(err, c.want) || errors.Is(err, c.not) {
+			t.Errorf("%v: %+v %v", c.fail, v, err)
+		}
+	}
+	if r.going("music") != 0 {
+		t.Error("something was noted")
+	}
+}
+
+// The rules' done is only "sent" for a device: noted when a reading shows it, once. Where the bridge says so, done is done.
+func TestDoneIsOnlySentUntilAReadingShowsIt(t *testing.T) {
+	r, g, _ := gateRig(t)
+	q := req("t1", "owner", "air", "ON", map[string]any{"device": "u1"})
+	v, err := g.Ask(q)
+	r.control("airing may begin", err == nil && v.OK)
+	if err := g.Done(q, v, metishome.Outcome{Status: "done"}); err != nil || r.going("airing") != 0 {
+		t.Fatalf("after done: %v, going %d", err, r.going("airing"))
+	}
+	at := func(dev string) func(Ticket, Frame) bool {
+		return func(tk Ticket, f Frame) bool { return tk.Class == "airing" && f["device"] == dev }
+	}
+	if n, err := g.Shown(at("u2")); n != 0 || err != nil || r.going("airing") != 0 {
+		t.Errorf("another unit's reading: %d %v, going %d", n, err, r.going("airing"))
+	}
+	if n, err := g.Shown(at("u1")); n != 1 || err != nil || r.going("airing") != 1 {
+		t.Errorf("its reading: %d %v, going %d", n, err, r.going("airing"))
+	}
+	if n, _ := g.Shown(at("u1")); n != 0 || r.going("airing") != 1 {
+		t.Errorf("its reading again: %d, going %d", n, r.going("airing"))
+	}
+	r.Plugins["music"].Bridge.Noted = map[string][]string{"PLAY": {"begin", "music"}}
+	q = req("t2", "owner", "music", "PLAY", nil)
+	v, _ = g.Ask(q)
+	if err := g.Done(q, v, metishome.Outcome{Status: "done"}); err != nil || r.going("music") != 1 {
+		t.Errorf("a verb whose done is noted: %v, going %d", err, r.going("music"))
+	}
+}
+
+func TestWhatIsNotDoneOrNeverShownIsNotNoted(t *testing.T) {
+	r, g, _ := gateRig(t)
+	now := time.Unix(1000, 0)
+	r.Now = func() time.Time { return now }
+	for i, status := range []string{"refused", "failed", "expired", "error", "cancelled"} {
+		q := req("t", "owner", "air", "ON", map[string]any{"device": "u1"})
+		v, err := g.Ask(q)
+		if err != nil || !v.OK {
+			t.Fatalf("CONTROL %d: %+v %v", i, v, err)
+		}
+		if err := g.Done(q, v, metishome.Outcome{Status: status}); err != nil || len(g.sent) != 0 {
+			t.Errorf("%s: %v, %d sent", status, err, len(g.sent))
+		}
+	}
+	q := req("t", "owner", "air", "ON", map[string]any{"device": "u1"})
+	v, _ := g.Ask(q)
+	g.Done(q, v, metishome.Outcome{Status: "done"})
+	g.Beat()
+	r.control("it is sent and open", len(g.sent) == 1 && len(r.tickets) == 1)
+	now = now.Add(metishome.GateWait)
+	if err := g.Beat(); err != nil || len(g.sent) != 0 || len(r.tickets) != 0 {
+		t.Errorf("after GateWait: %v, %d sent, %d tickets", err, len(g.sent), len(r.tickets))
+	}
+	if n, _ := g.Shown(func(Ticket, Frame) bool { return true }); n != 0 || r.going("airing") != 0 {
+		t.Errorf("a reading too late: %d, going %d", n, r.going("airing"))
+	}
+}
+
+func TestTheGatesDoubtIsReleasedByAPersonsYes(t *testing.T) {
+	r, g, _ := gateRig(t)
+	now := time.Unix(1000, 0)
+	r.Now = func() time.Time { return now }
+	r.Plugins["laundry"] = &Plugin{Bridge: &Bridge{Plugin: "laundry", Domain: "laundry",
+		Offers: map[string]Offer{"WASH": {Deed: "begin", Class: "washing"}}, Noted: map[string][]string{"WASH": {"begin", "washing"}}}}
+	r.readings = []string{"part(night)"}
+	q := req("t1", "owner", "laundry", "WASH", nil)
+	v, err := g.Ask(q)
+	if err != nil || v.OK || !v.Until.Equal(now.Add(2*time.Minute)) || !strings.Contains(v.Text, "because(washing,noise,high)") {
+		t.Fatalf("at night: %+v %v", v, err)
+	}
+	if w, err := g.Confirm(q, v, "service"); err != nil || w.OK {
+		t.Errorf("not a person: %+v %v", w, err)
+	}
+	w, err := g.Confirm(q, v, "owner")
+	if err != nil || !w.OK {
+		t.Fatalf("the owner: %+v %v", w, err)
+	}
+	if again, _ := g.Confirm(q, v, "owner"); again.OK {
+		t.Error("a second yes")
+	}
+	if err := g.Done(q, w, metishome.Outcome{Status: "done"}); err != nil || r.going("washing") != 1 {
+		t.Errorf("done: %v, going %d", err, r.going("washing"))
+	}
+	late, _ := g.Ask(q)
+	r.control("doubted again", !late.Until.IsZero())
+	now = now.Add(3 * time.Minute)
+	if x, _ := g.Confirm(q, late, "owner"); x.OK || !strings.Contains(x.Text, "too late") {
+		t.Errorf("after three minutes: %+v", x)
+	}
+}
+
+// Several verbs for one deed: the frame says which is meant, and nothing is guessed.
+func TestWhereTellsVerbsOfOneDeedApart(t *testing.T) {
+	r := newRig(t)
+	b := &Bridge{Plugin: "timers", Offers: map[string]Offer{
+		"ALARM":  {Deed: "begin", Class: "timer", Where: map[string]string{"at": "*"}},
+		"REPEAT": {Deed: "begin", Class: "timer", Where: map[string]string{"at": "*", "every": "day"}},
+		"SET":    {Deed: "begin", Class: "timer", Where: map[string]string{"minutes": "*"}},
+	}}
+	for _, c := range []struct {
+		f         Frame
+		verb, why string
+	}{
+		{Frame{"minutes": "20"}, "SET", ""},
+		{Frame{"at": "07:00"}, "ALARM", ""},
+		{Frame{"at": "07:00", "every": "day"}, "REPEAT", ""},
+		{Frame{"at": "07:00", "every": "week"}, "ALARM", ""},
+		{Frame{"at": "07:00", "minutes": "20"}, "", "ambiguous"},
+		{Frame{}, "", "ambiguous"},
+	} {
+		if v, why := verbFor(b, r.T, "begin", "timer", c.f); v != c.verb || why != c.why {
+			t.Errorf("%v: %q %q, want %q %q", c.f, v, why, c.verb, c.why)
+		}
+	}
+	r.Plugins = map[string]*Plugin{"timers": {Bridge: b}}
+	if _, verb, why := r.offering("begin", "timer", Frame{"minutes": "20"}); verb != "SET" || why != "" {
+		t.Errorf("her own proposal: %q %q", verb, why)
+	}
+	if _, verb, why := r.offering("begin", "timer", Frame{}); verb != "" || why != "ambiguous" {
+		t.Errorf("her own proposal that says nothing: %q %q", verb, why)
+	}
+	twice := func(b *Bridge) bool {
+		return strings.Contains(strings.Join(b.check(r.T, "", nil), ";"), "offered twice")
+	}
+	if twice(b) {
+		t.Error("three verbs told apart are refused")
+	}
+	b.Offers["ALARM"] = Offer{Deed: "begin", Class: "timer", Where: map[string]string{"minutes": "*"}}
+	if !twice(b) {
+		t.Error("two verbs with the same where are accepted")
+	}
+}
+
+func TestAnOntologyWithRoutingInItIsRefused(t *testing.T) {
+	r := newRig(t)
+	r.T.Preds["attention"] = true
+	if _, err := NewGate(r.Link); err == nil {
+		t.Error("accepted")
+	}
+}

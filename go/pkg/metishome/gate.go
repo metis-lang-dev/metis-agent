@@ -30,10 +30,94 @@ type Request struct {
 
 // Verdict is the gate's answer. Not OK: the request goes no further, and Text says why. Token is the gate's own, given
 // back to Done.
+//
+// Until, with not OK: it is doubted and not refused, and a person's yes until then may release exactly this request
+// (Service.Yes; the gate must be a Confirmer).
 type Verdict struct {
 	OK    bool
 	Text  string
 	Token any
+	Until time.Time
+}
+
+// Confirmer is a gate that can doubt: a person's yes, by a role, to the request its verdict doubted. → its verdict now.
+type Confirmer interface {
+	Gate
+	Confirm(q Request, v Verdict, role string) (Verdict, error)
+}
+
+// Doubt is a request that waits for a person's yes.
+type Doubt struct {
+	Request
+	Text  string
+	Until time.Time
+}
+
+// Doubts are the requests that wait for a yes, the oldest first.
+func (s *Service) Doubts() []Doubt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Doubt
+	for _, d := range s.doubted {
+		if time.Now().Before(d.v.Until) {
+			q := d.q
+			q.Args = copyArgs(q.Args)
+			out = append(out, Doubt{q, d.v.Text, d.v.Until})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Until.Before(out[j].Until) })
+	return out
+}
+
+// Yes is a person's yes to one doubted request, by its ID. It releases that request as it was made, with the arguments
+// the person was asked about, once, and only until its time. The host must call it for a person's own yes: never
+// because the model says there was one.
+func (s *Service) Yes(ctx context.Context, id string) Outcome {
+	role, _ := ctx.Value(roleKey{}).(string)
+	out := make(chan Outcome, 1)
+	s.mu.Lock()
+	d, ok := s.doubted[id]
+	delete(s.doubted, id)
+	g, can := s.o.Gate.(Confirmer)
+	if !ok || !can {
+		s.mu.Unlock()
+		return Outcome{"refused", "Nothing was done: no such request waits for a yes."}
+	}
+	if !time.Now().Before(d.v.Until) {
+		s.gateRow("refused", d.q, "the yes came too late")
+		s.mu.Unlock()
+		return Outcome{"refused", "Nothing was done: the yes came too late. Ask for it again."}
+	}
+	var v Verdict
+	err := guarded("the gate", func() (err error) { v, err = g.Confirm(d.q, d.v, role); return })
+	switch {
+	case err != nil:
+		s.gateRow("failed", d.q, err.Error())
+		s.mu.Unlock()
+		return Outcome{"error", GateFailed}
+	case !v.OK:
+		s.gateRow("refused", d.q, v.Text)
+		s.mu.Unlock()
+		return Outcome{"refused", v.Text}
+	}
+	s.gateRow("released", d.q, "a yes by "+role)
+	s.passed[id] = passed{d.q, v, time.Now()}
+	s.send(d.q, out)
+	s.mu.Unlock()
+	select {
+	case o := <-out:
+		return o
+	case <-ctx.Done():
+		return Outcome{"pending", "the rules have not decided yet; the outcome will come in REASONING"}
+	}
+}
+
+func copyArgs(a map[string]any) map[string]any {
+	out := make(map[string]any, len(a))
+	for k, v := range a {
+		out[k] = v
+	}
+	return out
 }
 
 // Gate decides on a call before the rules and hears how it ended. Ask's error is the gate's FAILURE (its director did
@@ -165,6 +249,15 @@ func (s *Service) askGate(q Request) (o *Outcome, busy bool) {
 	case err != nil:
 		s.gateRow("failed", q, err.Error())
 		return &Outcome{"error", GateFailed}, false
+	case !v.OK && !v.Until.IsZero():
+		for id, d := range s.doubted { // the ones nobody said yes to in time
+			if !time.Now().Before(d.v.Until) {
+				delete(s.doubted, id)
+			}
+		}
+		s.doubted[q.ID] = passed{q, v, time.Now()}
+		s.gateRow("doubted", q, v.Text)
+		return &Outcome{"doubted", v.Text}, false
 	case !v.OK:
 		s.gateRow("refused", q, v.Text)
 		return &Outcome{"refused", v.Text}, false

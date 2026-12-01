@@ -347,3 +347,92 @@ func waitFor(t *testing.T, ok func() bool) {
 	}
 	t.Fatal("it did not happen")
 }
+
+// doubtGate doubts every request, and releases one on a yes by the owner.
+type doubtGate struct {
+	fakeGate
+	until time.Duration
+	said  []Request
+}
+
+func (g *doubtGate) Confirm(q Request, v Verdict, role string) (Verdict, error) {
+	g.said = append(g.said, q)
+	if role != "owner" {
+		return Verdict{Text: "not you"}, nil
+	}
+	return Verdict{OK: true, Token: v.Token}, nil
+}
+
+func doubting(t *testing.T, until time.Duration) (*doubtGate, *Service, *fakeDevice) {
+	g := &doubtGate{until: until}
+	g.ask = func(Request) (Verdict, error) {
+		return Verdict{Text: "are you sure?", Token: "tok", Until: time.Now().Add(g.until)}, nil
+	}
+	s, dev, _ := gated(t, g)
+	return g, s, dev
+}
+
+func yes(s *Service, id, role string) Outcome {
+	ctx, cancel := context.WithTimeout(WithRole(context.Background(), role), 5*time.Second)
+	defer cancel()
+	return s.Yes(ctx, id)
+}
+
+// A yes releases exactly the request that was doubted, with the arguments it had then, once.
+func TestAYesReleasesExactlyWhatWasAsked(t *testing.T) {
+	g, s, dev := doubting(t, time.Minute)
+	defer beating(s)()
+	args := map[string]any{"intent": "ON", "device": "lab ventilation"}
+	if o := s.Call(WithRole(context.Background(), "owner"), "home_air", args); o.Status != "doubted" || dev.count() != 0 {
+		t.Fatalf("%+v, %d commands", o, dev.count())
+	}
+	args["device"] = "another"
+	ds := s.Doubts()
+	if len(ds) != 1 || ds[0].Verb != "ON" || ds[0].Args["device"] != "lab ventilation" {
+		t.Fatalf("doubts: %+v", ds)
+	}
+	ds[0].Args["device"] = "a third"
+	if o := yes(s, "t999", "owner"); o.Status != "refused" || dev.count() != 0 || len(s.Doubts()) != 1 {
+		t.Fatalf("a yes to another request: %+v, %d commands, %d doubts", o, dev.count(), len(s.Doubts()))
+	}
+	if o := yes(s, ds[0].ID, "owner"); o.Status != "done" || dev.count() == 0 {
+		t.Fatalf("the yes: %+v, %d commands", o, dev.count())
+	}
+	if len(g.said) != 1 || g.said[0].Args["device"] != "lab ventilation" {
+		t.Errorf("released %+v", g.said)
+	}
+	if e := g.ends(); len(e) != 1 || e[0] != ds[0].ID+" tok done" {
+		t.Errorf("the gate was told %q", e)
+	}
+	n := dev.count()
+	if o := yes(s, ds[0].ID, "owner"); o.Status != "refused" || dev.count() != n {
+		t.Errorf("a second yes: %+v, %d commands more", o, dev.count()-n)
+	}
+}
+
+// Too late, or not by somebody who may: nothing is sent, and it waits no longer.
+func TestAYesThatIsLateOrNotAllowedSendsNothing(t *testing.T) {
+	for _, c := range []struct {
+		role  string
+		until time.Duration
+		asked int
+	}{{"owner", 30 * time.Millisecond, 0}, {"visitor", time.Minute, 1}} {
+		g, s, dev := doubting(t, c.until)
+		on(s, "owner", time.Second)
+		s.mu.Lock()
+		id := ""
+		for k := range s.doubted {
+			id = k
+		}
+		s.mu.Unlock()
+		if c.until < time.Second {
+			time.Sleep(2 * c.until)
+		}
+		if o := yes(s, id, c.role); id == "" || o.Status != "refused" || dev.count() != 0 || len(g.said) != c.asked {
+			t.Errorf("%s after %v: %q %+v, %d commands, the gate asked %d times", c.role, c.until, id, o, dev.count(), len(g.said))
+		}
+		if len(s.Doubts()) != 0 || len(s.pending) != 0 || len(s.passed) != 0 {
+			t.Errorf("%s: %d doubts, %d pending, %d passed", c.role, len(s.Doubts()), len(s.pending), len(s.passed))
+		}
+	}
+}

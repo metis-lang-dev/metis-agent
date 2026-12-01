@@ -96,9 +96,10 @@ func (t *Tables) within(class, other string) bool {
 
 // Offer: one of a plugin's verbs, as a deed on one of her classes.
 type Offer struct {
-	Deed  string `yaml:"deed"`
-	Class string `yaml:"class"`
-	Cmd   string `yaml:"cmd"` // a plugin the link runs: its command (cmd(X) in, done(X) or refused(X) out)
+	Deed  string            `yaml:"deed"`
+	Class string            `yaml:"class"`
+	Where map[string]string `yaml:"where"` // what of the frame tells it from the domain's other verbs for this deed
+	Cmd   string            `yaml:"cmd"`   // a plugin the link runs: its command (cmd(X) in, done(X) or refused(X) out)
 }
 
 // Own: one of a plugin's verbs that is no deed of hers.
@@ -179,10 +180,11 @@ func (b *Bridge) check(t *Tables, speaks string, verbs map[string]bool) []string
 		if len(b.Concepts) > 0 && !usable[o.Class] {
 			why = append(why, fmt.Sprintf("%s: it offers a deed on %s, and none of its concepts is that class (exactly, or wholly under it)", v, o.Class))
 		}
-		if seen[o.Deed+" "+o.Class] {
-			why = append(why, fmt.Sprintf("%s: '%s' a %s is offered twice", v, o.Deed, o.Class))
+		key := o.Deed + " " + o.Class + " " + whereKey(o.Where)
+		if seen[key] {
+			why = append(why, fmt.Sprintf("%s: '%s' a %s is offered twice (no where tells them apart)", v, o.Deed, o.Class))
 		}
-		seen[o.Deed+" "+o.Class] = true
+		seen[key] = true
 		if verbs != nil && !verbs[v] {
 			why = append(why, fmt.Sprintf("%s is not one of the domain's verbs", v))
 		}

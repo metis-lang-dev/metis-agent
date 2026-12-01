@@ -102,6 +102,7 @@ type Service struct {
 	pending map[string]chan Outcome
 	passed  map[string]passed  // the calls the gate let through, until it is told how they ended
 	expired map[string]Request // those it was told expired: a late outcome is named, not told
+	doubted map[string]passed  // the calls that wait for a person's yes
 	waiting []waits            // the calls the gate could not ask about yet (its director is busy), in order
 	nid     int
 	tools   []Tool
@@ -131,7 +132,7 @@ func Open(o Options) (*Service, error) {
 		return nil, fmt.Errorf("the gate and RouteIntents are both on: two directors would each take a request")
 	}
 	register(o.Hosts)
-	s := &Service{o: o, pending: map[string]chan Outcome{}, passed: map[string]passed{}, expired: map[string]Request{}}
+	s := &Service{o: o, pending: map[string]chan Outcome{}, passed: map[string]passed{}, doubted: map[string]passed{}, expired: map[string]Request{}}
 	s.proc = &dagent.Process{Root: o.Root, Metisc: o.Metisc, Names: o.Packages, Records: o.Records, Session: o.Session}
 	if o.Sem != nil {
 		sh := s.proc.Shared()

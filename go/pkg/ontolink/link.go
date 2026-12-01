@@ -582,35 +582,36 @@ func (l *Link) say(s Said) {
 
 // offering: the one plugin offering the deed on the class (or on a class above it); the frame's procedure names it.
 func (l *Link) offering(deed, class string, f Frame) (string, string, string) {
-	find := func(only string) (who, verb []string) {
+	find := func(only string) (who, verb []string, why string) {
 		for _, name := range sorted(l.Plugins) {
 			if only != "" && name != only {
 				continue
 			}
-			for _, v := range sorted(l.Plugins[name].Bridge.Offers) {
-				o := l.Plugins[name].Bridge.Offers[v]
-				if o.Deed == deed && l.T.within(class, o.Class) {
-					who, verb = append(who, name), append(verb, v)
-					break
-				}
+			v, no := verbFor(l.Plugins[name].Bridge, l.T, deed, class, f)
+			switch {
+			case v != "":
+				who, verb = append(who, name), append(verb, v)
+			case no == "ambiguous": // it offers the deed, and the frame does not say by which verb
+				why = no
 			}
 		}
 		return
 	}
 	var who, verb []string
+	why := ""
 	if p, ok := l.procs[f["for"]]; ok { // a deed on the procedure itself goes to the plugin that owns it
-		who, verb = find(p.plugin)
+		who, verb, why = find(p.plugin)
 	}
-	if len(who) == 0 {
-		who, verb = find("")
+	if len(who) == 0 && why == "" {
+		who, verb, why = find("")
 	}
-	switch len(who) {
-	case 0:
+	switch {
+	case len(who) > 1 || why != "":
+		return "", "", "ambiguous"
+	case len(who) == 0:
 		return "", "", "no_plugin"
-	case 1:
-		return who[0], verb[0], ""
 	}
-	return "", "", "ambiguous"
+	return who[0], verb[0], ""
 }
 
 // hers: one of her own proposals. The director has decided: there is no second question. The member's own rules
