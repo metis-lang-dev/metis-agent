@@ -530,3 +530,97 @@ func TestWhatTakesMayName(t *testing.T) {
 		t.Errorf("a slot it has not: %q", w)
 	}
 }
+
+// Her own lasting idea needs no yes (the user, 2026-12-01). Where something speaks against it now, she only suggests it.
+func TestHerLastingIdeaIsDoneUnlessSomethingSpeaksAgainstIt(t *testing.T) {
+	r := newRig(t)
+	r.Plugins["washer"] = &Plugin{Bridge: &Bridge{Plugin: "washer", Domain: "washer", Offers: map[string]Offer{"WASH": {Deed: "begin", Class: "washing"}}}}
+	for _, c := range []struct {
+		part    string
+		carried int
+		said    string
+	}{{"part(day)", 1, ""}, {"part(night)", 0, "suggest"}} {
+		r.readings, r.carried, r.said = []string{c.part}, nil, nil
+		if _, err := r.Tell(nil, "idea(begin,washing)"); err != nil {
+			t.Fatal(err)
+		}
+		kinds := []string{}
+		for _, s := range r.said {
+			kinds = append(kinds, s.Kind)
+		}
+		if len(r.carried) != c.carried || strings.Join(kinds, " ") != c.said {
+			t.Errorf("%s: carried %+v, said %+v", c.part, r.carried, r.said)
+		}
+		if c.said != "" && len(r.said) == 1 && !strings.Contains(strings.Join(r.said[0].Because, " "), "washing") {
+			t.Errorf("%s: no reason said: %+v", c.part, r.said[0])
+		}
+	}
+}
+
+// brokenAfter answers, and then says that its beat failed.
+type brokenAfter struct{ Director }
+
+func (d brokenAfter) Question(atoms ...string) ([]string, error) {
+	out, err := d.Director.Question(atoms...)
+	if err == nil {
+		err = errors.New("the beat did not finish")
+	}
+	return out, err
+}
+
+// A propose is acted on only after a beat that ended well: not one that came with an error.
+func TestAProposalOfAFailedBeatIsNotCarriedOut(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		r := newRig(t)
+		r.Plugins["washer"] = &Plugin{Bridge: &Bridge{Plugin: "washer", Domain: "washer", Offers: map[string]Offer{"WASH": {Deed: "begin", Class: "washing"}}}}
+		r.readings = []string{"part(day)"}
+		if fails {
+			r.D = brokenAfter{r.D}
+		}
+		_, err := r.Tell(nil, "idea(begin,washing)")
+		if (err != nil) != fails || (len(r.carried) == 1) == fails || len(r.said) != 0 {
+			t.Errorf("the beat fails %v: %v, carried %+v, said %+v", fails, err, r.carried, r.said)
+		}
+	}
+}
+
+// Her idea to remove something, from the director to the domain's own bridge: only when it is known what.
+func TestHerRemovalIsOfWhatIsNamed(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.Tell(nil, "idea(remove,entry)"); err != nil || len(r.carried) != 0 || len(r.said) != 1 || r.said[0].Why != "no what" {
+		t.Errorf("nothing named: %v, carried %+v, said %+v", err, r.carried, r.said)
+	}
+	r.said = nil
+	if _, err := r.Tell(Frame{"what": "milk"}, "idea(remove,entry)"); err != nil || len(r.said) != 0 || len(r.carried) != 1 || r.carried[0].Frame["summary"] != "milk" {
+		t.Errorf("milk: %v, carried %+v, said %+v", err, r.carried, r.said)
+	}
+}
+
+// Humidity is the home's domain's: whatever goes on, she concludes nothing, says nothing, and does not ask the model.
+func TestHumidityIsLeftToTheHomesDomain(t *testing.T) {
+	r := newRig(t)
+	r.readings = []string{"at(cooking,here)", "at(rain,outside)", "level_is(humidity,outside,high)"}
+	for _, level := range []string{"high", "low"} {
+		if _, err := r.Tell(Frame{"room": "kitchen"}, "became(humidity,here,"+level+")"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(r.carried)+len(r.said)+len(r.Notes) != 0 {
+		t.Errorf("humidity: carried %+v, said %+v, notes %+v", r.carried, r.said, r.Notes)
+	}
+	r.readings = []string{"at(cooking,here)"}
+	if r.Tell(nil, "became(freshness,here,low)"); r.proposed("begin", "airing") == nil {
+		t.Errorf("CONTROL: stale air: carried %+v", r.carried)
+	}
+}
+
+// A guest may change the mood, and not the home's mode.
+func TestAGuestTunesTheMoodAndDoesNotSetTheMode(t *testing.T) {
+	r := newRig(t)
+	for _, c := range []struct{ role, verb, status, reason string }{
+		{"guest", "MOOD", "admitted", ""}, {"guest", "NIGHT", "declined", "not_allowed"}, {"service", "MOOD", "declined", "not_allowed"}, {"owner", "NIGHT", "admitted", ""}} {
+		if _, o, err := r.Ask(c.role, "scenes", c.verb, Frame{"mood": "calm"}); err != nil || o.Status != c.status || o.Reason != c.reason {
+			t.Errorf("%+v: %+v %v", c, o, err)
+		}
+	}
+}
