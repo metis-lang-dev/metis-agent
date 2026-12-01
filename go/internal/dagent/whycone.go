@@ -19,6 +19,9 @@ package dagent
 // without it: nothing here is read by the rules, the sampler, replay or a hash.
 
 import (
+	"container/heap"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"sync"
@@ -159,7 +162,9 @@ func (x *WhyIndex) add(n, beat int, r FiredRow, after map[string]int) {
 		}
 		x.counts[c.Atom] += c.N
 		m := x.makers[c.Atom].clone()
-		m.rows = append(m.rows, n)
+		if k := len(m.rows); k == 0 || m.rows[k-1] != n { // an atom listed twice: one maker
+			m.rows = append(m.rows, n)
+		}
 		if len(m.rows) > WhyMaxMakers {
 			m.rows, m.dropped = m.rows[len(m.rows)-WhyMaxMakers:], true
 		}
@@ -272,19 +277,44 @@ func (x *WhyIndex) Cone(q WhyAsk) WhyCone {
 	if limit <= 0 {
 		limit = 200
 	}
+	// Newest row first. A maker is always older than what it made, so when a row's turn comes every link to it is
+	// known, and it is decided once: in the cone, or a stop. (Decided as it is found, an older firing found first
+	// would keep a newer one out of the cone under the repeat rule, and be counted once for each link.)
 	in := map[int]*WhyEntry{}
-	seenRule := map[string]int{} // repeat: the ground rule's entry row
-	stopAt := map[string]int{}   // repeat: index of its stop, to count
-	queue := []int{root.row}
-	in[root.row] = &WhyEntry{Row: root.row, Rule: root.name, Kind: root.kind, Beat: root.beat, Took: root.parents}
-	seenRule[root.name] = root.row
-	for len(queue) > 0 {
-		// newest first: the repeat rule keeps the newest firing of a rule and stops at older ones
-		sort.Sort(sort.Reverse(sort.IntSlice(queue)))
-		r := queue[0]
-		queue = queue[1:]
-		e := in[r]
-		for _, l := range e.Took {
+	seenRule := map[string]bool{} // repeat: the ground rules in the cone
+	stopAt := map[string]int{}    // repeat: the rule's stop, to count its older firings
+	links := map[int][]WhyGave{root.row: nil}
+	queue := &newestFirst{root.row}
+	for queue.Len() > 0 {
+		r := heap.Pop(queue).(int)
+		rec, gave := x.recs[r], links[r]
+		stop := func(kind string) {
+			for _, g := range gave {
+				out.Stops = append(out.Stops, WhyStop{Kind: kind, Row: r, Rule: rec.name, Atom: g.Atom, To: g.To, OneOf: g.OneOf})
+			}
+		}
+		if r != root.row {
+			switch {
+			case q.Stop == WhyWindow && rec.beat < q.FromBeat:
+				stop("already")
+				continue
+			case q.Stop == WhyRepeat && seenRule[rec.name]:
+				if i, ok := stopAt[rec.name]; ok {
+					out.Stops[i].Count++
+				} else {
+					g := gave[0]
+					stopAt[rec.name] = len(out.Stops)
+					out.Stops = append(out.Stops, WhyStop{Kind: "already", Row: r, Rule: rec.name, Atom: g.Atom, To: g.To, Count: 1, OneOf: g.OneOf})
+				}
+				continue
+			case len(in) >= limit:
+				stop("limit")
+				continue
+			}
+		}
+		seenRule[rec.name] = true
+		in[r] = &WhyEntry{Row: r, Rule: rec.name, Kind: rec.kind, Beat: rec.beat, Took: rec.parents, Gave: gave}
+		for _, l := range rec.parents {
 			one := l.OneOf()
 			if l.Base {
 				out.Stops = append(out.Stops, WhyStop{Kind: "start", Atom: l.Atom, To: r, OneOf: one})
@@ -292,7 +322,7 @@ func (x *WhyIndex) Cone(q WhyAsk) WhyCone {
 			if l.Dropped {
 				out.Stops = append(out.Stops, WhyStop{Kind: "limit", Atom: l.Atom, To: r, OneOf: one})
 			}
-			for i := len(l.Makers) - 1; i >= 0; i-- { // newest first
+			for i := len(l.Makers) - 1; i >= 0; i-- {
 				m := l.Makers[i]
 				mr, kept := x.recs[m]
 				switch {
@@ -300,27 +330,11 @@ func (x *WhyIndex) Cone(q WhyAsk) WhyCone {
 					out.Stops = append(out.Stops, WhyStop{Kind: "earlier", Row: m, Atom: l.Atom, To: r, OneOf: one})
 				case mr.kind == "exo":
 					out.Stops = append(out.Stops, WhyStop{Kind: "input", Row: m, Rule: mr.name, Atom: l.Atom, To: r, OneOf: one})
-				case in[m] != nil:
-					in[m].Gave = append(in[m].Gave, WhyGave{Atom: l.Atom, To: r, OneOf: one})
-				case q.Stop == WhyWindow && mr.beat < q.FromBeat:
-					out.Stops = append(out.Stops, WhyStop{Kind: "already", Row: m, Rule: mr.name, Atom: l.Atom, To: r, OneOf: one})
-				case q.Stop == WhyRepeat && seenRule[mr.name] != 0:
-					k := mr.name
-					if i, ok := stopAt[k]; ok {
-						out.Stops[i].Count++
-					} else {
-						stopAt[k] = len(out.Stops)
-						out.Stops = append(out.Stops, WhyStop{Kind: "already", Row: m, Rule: mr.name, Atom: l.Atom, To: r, Count: 1, OneOf: one})
-					}
-				case len(in) >= limit:
-					out.Stops = append(out.Stops, WhyStop{Kind: "limit", Row: m, Rule: mr.name, Atom: l.Atom, To: r, OneOf: one})
 				default:
-					in[m] = &WhyEntry{Row: m, Rule: mr.name, Kind: mr.kind, Beat: mr.beat, Took: mr.parents,
-						Gave: []WhyGave{{Atom: l.Atom, To: r, OneOf: one}}}
-					if _, ok := seenRule[mr.name]; !ok {
-						seenRule[mr.name] = m
+					if _, found := links[m]; !found {
+						heap.Push(queue, m)
 					}
-					queue = append(queue, m)
+					links[m] = append(links[m], WhyGave{Atom: l.Atom, To: r, OneOf: one})
 				}
 			}
 		}
@@ -343,16 +357,34 @@ func (x *WhyIndex) Records() int {
 	return len(x.recs)
 }
 
-// runSeq and runStart make run ids unique within one process; the time and a random part make them unique across
-// restarts. An id names a shell's run in the replies' ref; nothing else reads it.
+// newestFirst is the walk's queue of rows.
+type newestFirst []int
+
+func (q newestFirst) Len() int           { return len(q) }
+func (q newestFirst) Less(i, j int) bool { return q[i] > q[j] }
+func (q newestFirst) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+func (q *newestFirst) Push(x any)        { *q = append(*q, x.(int)) }
+func (q *newestFirst) Pop() any {
+	old := *q
+	x := old[len(old)-1]
+	*q = old[:len(old)-1]
+	return x
+}
+
+// runSeq makes run ids unique within one process; the process's random part makes them unique across restarts, also
+// where the clock goes back at a start (a Raspberry Pi has no clock of its own). An id names a shell's run in the replies' ref; nothing else reads it.
 var (
-	runSeq   atomic.Uint64
-	runStart = time.Now().UnixNano()
+	runSeq  atomic.Uint64
+	runSalt = func() string {
+		var b [8]byte
+		_, _ = rand.Read(b[:]) // crypto/rand: never the sampler's
+		return hex.EncodeToString(b[:])
+	}()
 )
 
 // NewRunID makes a shell's run id. Tests replace it with a fixed one.
 var NewRunID = func() string {
-	return fmt.Sprintf("%x-%x-%d", runStart, time.Now().UnixNano(), runSeq.Add(1))
+	return fmt.Sprintf("%x-%s-%d", time.Now().UnixNano(), runSalt, runSeq.Add(1))
 }
 
 // ServedAgent is the agent of domain d in what a server serves (one agent, or a composition's), nil if none.
