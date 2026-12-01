@@ -1,6 +1,10 @@
 package metishome
 
-import "github.com/metis-lang-dev/metis-agent/go/internal/dagent"
+import (
+	"fmt"
+
+	"github.com/metis-lang-dev/metis-agent/go/internal/dagent"
+)
 
 // ErrDirectorBusy: the director is routing: ask again at a later beat. ErrDirectorFailed: it did not answer (never a
 // "no", never silence); after a failed clean-up every later question fails too, until the composition is loaded again.
@@ -24,4 +28,20 @@ func (s *Service) question(owns, keep func(atom string) bool, atoms ...string) (
 		return nil, ErrDirectorFailed
 	}
 	return s.tick.Question(atoms, dagent.Asked{Owns: owns, Keep: keep})
+}
+
+// directorRules are the running director's ground rules, by name.
+func (s *Service) directorRules() ([]string, error) {
+	if s.tick == nil || s.tick.Dir == nil {
+		return nil, fmt.Errorf("the home has no director (it is not a composition)")
+	}
+	a := s.tick.D.Agents[s.tick.Dir.Name]
+	if a == nil || len(a.Sh.P.Events) == 0 {
+		return nil, fmt.Errorf("the director %s has no ground rules", s.tick.Dir.Name)
+	}
+	out := make([]string, len(a.Sh.P.Events))
+	for i, e := range a.Sh.P.Events {
+		out[i] = e.Name
+	}
+	return out, nil
 }

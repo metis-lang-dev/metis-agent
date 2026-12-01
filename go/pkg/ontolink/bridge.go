@@ -39,12 +39,21 @@ var atomRe = regexp.MustCompile(`\b([a-z_]+)\(`)
 
 // ReadTables reads the director's image. ontology: the folder of the ontology's source, for the class tree only.
 func ReadTables(director *portlink.Member, ontology string) (*Tables, error) {
+	rules := make([]string, len(director.P.Events))
+	for i, e := range director.P.Events {
+		rules[i] = e.Name
+	}
+	return TablesOf(rules, ontology)
+}
+
+// TablesOf: the same, from the names of the director's ground rules (metishome's GateOf gives the running one's).
+func TablesOf(rules []string, ontology string) (*Tables, error) {
 	t := &Tables{Applying: map[[2]string]bool{}, Mild: map[[2]string]bool{}, Lasting: map[[2]string]bool{}, Allowed: map[[3]string]bool{},
 		Binds: map[string]bool{}, Hints: map[string]bool{}, Classes: map[string]bool{}, Preds: map[string]bool{}, Above: map[string]string{}}
-	for _, e := range director.P.Events {
-		rule := strings.SplitN(e.Name, "[", 2)[0]
+	for _, name := range rules {
+		rule := strings.SplitN(name, "[", 2)[0]
 		b := map[string]string{}
-		for _, m := range bindRe.FindAllStringSubmatch(e.Name, -1) {
+		for _, m := range bindRe.FindAllStringSubmatch(name, -1) {
 			b[m[1]] = m[2]
 		}
 		dk := [2]string{b["D"], b["K"]}

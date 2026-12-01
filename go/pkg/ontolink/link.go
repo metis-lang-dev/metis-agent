@@ -174,6 +174,10 @@ type Link struct {
 	Now     func() time.Time
 	YesFor  time.Duration // how long a person's yes to a doubted deed may come (default two minutes)
 
+	// Log takes each crossing as it happens (the host's own log). nil: they are kept in Journal (a test). With it
+	// nothing grows: the link runs as long as the home does, and Context and Notes keep their last 64.
+	Log func(Crossing)
+
 	Notes   []Note
 	Context []string // what she concluded besides acts: causes, warnings, what stands (for her voice and the log)
 	Journal []Crossing
@@ -189,6 +193,16 @@ type Link struct {
 }
 
 func (l *Link) log(from, to, what, cause string) {
+	if l.Log != nil {
+		l.Log(Crossing{from, to, what, cause})
+		if n := len(l.Context); n > 64 {
+			l.Context = append([]string(nil), l.Context[n-64:]...)
+		}
+		if n := len(l.Notes); n > 64 {
+			l.Notes = append([]Note(nil), l.Notes[n-64:]...)
+		}
+		return
+	}
 	l.Journal = append(l.Journal, Crossing{from, to, what, cause})
 }
 

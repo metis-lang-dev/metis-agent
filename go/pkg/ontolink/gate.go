@@ -2,6 +2,7 @@ package ontolink
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -96,6 +97,9 @@ func (g *Gate) Ask(q metishome.Request) (metishome.Verdict, error) {
 			f[k] = fmt.Sprint(v)
 		}
 	}
+	if t, ok := g.L.replayed(role, q.Domain, q.Verb, q.ID); ok {
+		return metishome.Verdict{OK: true, Token: t}, nil
+	}
 	t, o, err := g.L.Ask(role, q.Domain, q.Verb, f)
 	if err != nil {
 		return metishome.Verdict{}, err
@@ -173,6 +177,20 @@ func (g *Gate) Shown(match func(t Ticket, rule string, sent time.Time) bool) (n 
 	}
 	g.sent = still
 	return n, err
+}
+
+// replayed: a verb that only asks for an earlier request again ("again", "the usual") is no deed of its own, so the
+// domain's rules may find that request. It does nothing by itself: what it finds comes back through the home's gate as
+// a request, and is asked about as itself. Only a known verb of a domain whose bridge says so, and never for nobody.
+func (l *Link) replayed(role, plugin, verb, cause string) (Ticket, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p := l.Plugins[plugin]
+	if p == nil || role == "" || p.Bridge.Kind != "replays" || !p.Bridge.Verbs[verb] {
+		return Ticket{}, false
+	}
+	l.log(role, "link", plugin+" "+verb+": finds an earlier request, which is asked about as itself", cause)
+	return Ticket{Role: role, Plugin: plugin, Verb: verb, Read: true}, true
 }
 
 // Note journals a line of the host's.
@@ -256,4 +274,33 @@ func Bound(rule, variable string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// HomeGate is the gate of a home whose composition's director has the ontology (metishome's GateOf): its tables from
+// the running director's rules, each domain's bridge from devices (or its entry in the ontology's skills.yaml). Every
+// domain in domains must have one: one without would have all its requests declined. A bridge that is refused is an
+// error, with its reasons.
+func HomeGate(rules []string, ontology, devices string, domains []string) (*Gate, error) {
+	t, err := TablesOf(rules, ontology)
+	if err != nil {
+		return nil, err
+	}
+	bridges, why, err := ReadSkills(t, filepath.Join(ontology, "skills.yaml"), devices)
+	if err != nil {
+		return nil, err
+	}
+	l := &Link{T: t, Plugins: map[string]*Plugin{}}
+	for name, b := range bridges {
+		l.Plugins[name] = &Plugin{Bridge: b}
+	}
+	for _, d := range domains {
+		if l.Plugins[d] == nil {
+			why = append(why, d+": it has no bridge")
+		}
+	}
+	if len(why) > 0 {
+		sort.Strings(why)
+		return nil, fmt.Errorf("ontolink: %s", strings.Join(why, "; "))
+	}
+	return NewGate(l)
 }

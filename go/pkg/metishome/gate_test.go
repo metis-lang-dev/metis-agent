@@ -463,3 +463,31 @@ func TestTheGateHearsTheRuleAndWhatItChose(t *testing.T) {
 		}
 	}
 }
+
+// A home asked to make its gate never opens without it.
+func TestAHomeThatCannotMakeItsGateDoesNotOpen(t *testing.T) {
+	t.Setenv("METIS_HOME_HA", "")
+	root := filepath.Join(t.TempDir(), "home")
+	if out, err := exec.Command("cp", "-rL", homeWorld(t), root).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	open := func(o Options) (*Service, error) {
+		m, err := semhome.LoadMap(host.HomeMapPath(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Root, o.Packages, o.Records, o.Sem, o.Device = root, []string{"air"}, "off", semhome.New(m, semhome.DefaultParams), &fakeDevice{}
+		return Open(o)
+	}
+	if s, err := open(Options{}); err != nil || s == nil {
+		t.Fatalf("CONTROL: the same home with no gate: %v", err)
+	}
+	made := false
+	of := func([]string) (DirectorGate, error) { made = true; return nil, nil }
+	if s, err := open(Options{GateOf: of}); err == nil || s != nil || made || !strings.Contains(err.Error(), "no director") {
+		t.Errorf("with no director: %v, opened %v, made %v", err, s != nil, made)
+	}
+	if s, err := open(Options{GateOf: of, Gate: &fakeGate{ask: pass}}); err == nil || s != nil || made || !strings.Contains(err.Error(), "both") {
+		t.Errorf("with both: %v, opened %v, made %v", err, s != nil, made)
+	}
+}

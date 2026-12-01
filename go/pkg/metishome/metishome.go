@@ -85,7 +85,11 @@ type Options struct {
 	// Gate: the ontology's director, asked before the rules see a call and told how it ended (gate.go); nil: off, a
 	// call is as it was. With RouteIntents only a DirectorGate (the composition's own director): with another, two
 	// directors would each take the request.
-	Gate       Gate
+	Gate Gate
+	// GateOf makes the gate from the composition's own director once it runs, before any call: rules is the name of
+	// each of its ground rules ("admit[D=begin,K=music,R=owner]"), read from the running program and not from a copy.
+	// Its error is Open's: a home asked to have its gate never runs without it. Not with Gate.
+	GateOf     func(rules []string) (DirectorGate, error)
 	OnTick     func(kind string, f map[string]any)
 	OnSurprise func(domain string, reply map[string]any) // a surprise, for the records (nil: dropped)
 	// Hosts: the Go hosts of the agent's own packages (by name; each also in Packages), beside the
@@ -164,6 +168,23 @@ func Open(o Options) (*Service, error) {
 	}
 	s.hashes = s.watched()
 	s.loadTools()
+	if o.GateOf != nil {
+		if o.Gate != nil {
+			return nil, fmt.Errorf("Gate and GateOf are both given")
+		}
+		rules, err := s.directorRules()
+		if err != nil {
+			return nil, fmt.Errorf("the gate: %w", err)
+		}
+		g, err := o.GateOf(rules)
+		if err != nil {
+			return nil, fmt.Errorf("the gate: %w", err)
+		}
+		if g == nil {
+			return nil, fmt.Errorf("the gate: none was made")
+		}
+		s.o.Gate, dg, own = g, g, true
+	}
 	if own {
 		dg.Attach(s.question)
 	}

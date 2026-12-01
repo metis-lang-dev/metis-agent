@@ -386,3 +386,77 @@ func TestAProposalNobodyCanCarryOutIsSaid(t *testing.T) {
 		}
 	}
 }
+
+func TestAHomesGateIsMadeFromTheRunningDirectorsRules(t *testing.T) {
+	r := newRig(t)
+	var rules []string
+	for _, e := range r.dir.P.Events {
+		rules = append(rules, e.Name)
+	}
+	onto, devices := filepath.Join(r.src, "ontology"), filepath.Join(r.src, "devices")
+	all := []string{"lights", "air", "media", "comfort", "scenes", "timers", "agenda", "music", "habits", "glow", "temperament", "escalate"}
+	g, err := HomeGate(rules, onto, devices, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.L.T.Mild) != len(r.T.Mild) || len(g.L.T.Lasting) != len(r.T.Lasting) || len(g.L.T.Mild) == 0 {
+		t.Errorf("its tables: %d mild and %d lasting, the image's %d and %d", len(g.L.T.Mild), len(g.L.T.Lasting), len(r.T.Mild), len(r.T.Lasting))
+	}
+	for what, f := range map[string]func() (*Gate, error){
+		"a domain with no bridge": func() (*Gate, error) { return HomeGate(rules, onto, devices, append(all, "doors")) },
+		"no ontology's rules":     func() (*Gate, error) { return HomeGate([]string{"route[K=ask_lights]"}, onto, devices, all) },
+		"no ontology's source":    func() (*Gate, error) { return HomeGate(rules, t.TempDir(), devices, all) },
+	} {
+		if g, err := f(); err == nil || g != nil {
+			t.Errorf("%s: %v %v", what, g, err)
+		}
+	}
+}
+
+// With a host's log nothing is kept that grows.
+func TestALinkWithALogKeepsNothingThatGrows(t *testing.T) {
+	r := newRig(t)
+	n := 0
+	r.Link.Log = func(Crossing) { n++ }
+	for i := 0; i < 200; i++ {
+		if _, err := r.Tell(Frame{}, "short(food)"); err != nil {
+			t.Fatal(err)
+		}
+		r.Context = append(r.Context, "x")
+	}
+	if n < 200 || len(r.Journal) != 0 || len(r.Notes) > 65 || len(r.Context) > 70 {
+		t.Errorf("%d logged; kept: journal %d, notes %d, context %d", n, len(r.Journal), len(r.Notes), len(r.Context))
+	}
+}
+
+// "Again" passes the gate as no deed, so that its rules can find the earlier request; that one is asked about as itself.
+func TestAgainPassesAndWhatItFindsIsAskedAbout(t *testing.T) {
+	r, g, asked := gateRig(t)
+	for _, verb := range []string{"AGAIN", "USUAL"} {
+		q := req("a-"+verb, "voice", "habits", verb, nil)
+		v, err := g.Ask(q)
+		if err != nil || !v.OK || len(*asked) != 0 {
+			t.Fatalf("%s: %+v %v, asked %q", verb, v, err, *asked)
+		}
+		if err := g.Done(q, v, metishome.Outcome{Status: "done"}); err != nil {
+			t.Errorf("%s done: %v", verb, err)
+		}
+	}
+	if len(r.Notes) != 0 || len(g.sent) != 0 {
+		t.Errorf("it was noted as a deed: %v, %d sent", r.Notes, len(g.sent))
+	}
+	if v, err := g.Ask(req("b", "replay", "music", "PLAY", nil)); err != nil || !v.OK || len(*asked) != 1 || !strings.Contains((*asked)[0], "asked(begin,music)") {
+		t.Errorf("what it found: %+v %v, asked %q", v, err, *asked)
+	}
+	// nothing else passes this way
+	if v, _ := g.Ask(req("c", "voice", "habits", "DANCE", nil)); v.OK {
+		t.Error("an unknown verb of a replaying domain passed")
+	}
+	if _, o, _ := r.Ask("owner", "habits", "AGAIN", nil); o.Status != "declined" {
+		t.Errorf("the link itself, asked: %+v", o)
+	}
+	g.As = nil
+	if v, _ := g.Ask(req("d", "", "habits", "AGAIN", nil)); v.OK {
+		t.Error("nobody's passed")
+	}
+}
