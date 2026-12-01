@@ -239,3 +239,18 @@ func whereKey(w map[string]string) string {
 	sort.Strings(out)
 	return strings.Join(out, " ")
 }
+
+// Bound is what a rule's name says it bound to one of its variables: Bound("vacant_off[R=r2,L=l1]", "L") is "l1", true.
+// The variables come in the image's order, so a name is never read by place or by its end.
+func Bound(rule, variable string) (string, bool) {
+	_, in, ok := strings.Cut(strings.TrimSuffix(rule, "]"), "[")
+	if !ok || !strings.HasSuffix(rule, "]") {
+		return "", false
+	}
+	for _, kv := range strings.Split(in, ",") {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.TrimSpace(k) == variable && v != "" {
+			return strings.TrimSpace(v), true
+		}
+	}
+	return "", false
+}

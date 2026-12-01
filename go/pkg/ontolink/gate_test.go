@@ -104,7 +104,8 @@ func TestDoneIsOnlySentUntilAReadingShowsIt(t *testing.T) {
 	}
 	at := func(dev string) func(Ticket, string, time.Time) bool {
 		return func(tk Ticket, rule string, sent time.Time) bool {
-			return tk.Class == "airing" && strings.HasSuffix(rule, "[U="+dev+"]") && !sent.IsZero()
+			unit, ok := Bound(rule, "U")
+			return tk.Class == "airing" && ok && unit == dev && !sent.IsZero()
 		}
 	}
 	if n, err := g.Shown(at("u2")); n != 0 || err != nil || r.going("airing") != 0 {
@@ -256,5 +257,25 @@ func TestADomainsOwnBridgeIsReadInPlaceOfItsEntry(t *testing.T) {
 	}
 	if _, _, err := ReadSkills(r.T, skills, devices); err == nil || !strings.Contains(err.Error(), "lights has a bridge.yaml") {
 		t.Errorf("told twice: %v", err)
+	}
+}
+
+func TestWhatARuleBoundIsReadByItsVariable(t *testing.T) {
+	for _, c := range []struct {
+		rule, v, want string
+		ok            bool
+	}{
+		{"light_on[L=l1]", "L", "l1", true},
+		{"vacant_off[R=r2,L=l1]", "L", "l1", true},
+		{"vacant_off[R=r2,L=l1]", "R", "r2", true},
+		{"x[LL=l9,L=l1]", "L", "l1", true},
+		{"light_on[L=l1]", "U", "", false},
+		{"on_unknown", "L", "", false},
+		{"light_on[L=l1", "L", "", false},
+		{"", "L", "", false},
+	} {
+		if got, ok := Bound(c.rule, c.v); got != c.want || ok != c.ok {
+			t.Errorf("%s %s: %q %v", c.rule, c.v, got, ok)
+		}
 	}
 }
