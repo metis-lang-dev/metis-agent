@@ -193,6 +193,18 @@ func (l *Link) allowed(role, act, class string) bool {
 	return l.admits[[3]string{role, act, class}]
 }
 
+// knows: the director's image admits something for the role. One it names nowhere is nobody's, for a plugin's own verbs
+// too.
+func (l *Link) knows(role string) bool {
+	l.allowed("", "", "")
+	for k := range l.admits {
+		if k[0] == role {
+			return true
+		}
+	}
+	return false
+}
+
 // applies: the image admits the act on the class for somebody.
 func (l *Link) applies(act, class string) bool {
 	l.allowed("", "", "")
@@ -779,6 +791,14 @@ func (l *Link) Ask(role, plugin, domain, verb string, slots Frame) (Ticket, Outc
 	if role == "" {
 		l.log("nobody", "link", "declined at the port: no role", cause)
 		return Ticket{}, declined("not_allowed"), nil
+	}
+	if !l.knows(role) {
+		l.log(role, "link", "declined at the port: no table names this role", cause)
+		return Ticket{}, declined("not_allowed"), nil
+	}
+	if p.Bridge.Verbs[verb] == "" {
+		l.log(role, "link", "declined at the port: "+plugin+" has no "+verb, cause)
+		return Ticket{}, declined("cannot"), nil
 	}
 	best, the := -1, Offer{}
 	for _, o := range p.Bridge.Offers {
