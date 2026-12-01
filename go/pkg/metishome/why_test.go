@@ -39,9 +39,17 @@ func opened(t *testing.T, o Options, domain string) (*Service, func() []whyRef) 
 		t.Fatalf("%v: %s", err, out)
 	}
 	if o.Composed {
-		mc := os.Getenv("METISC")
-		if mc == "" {
-			t.Skip("METISC is not set: the composition's image cannot be built")
+		// the real layout: nina-narratives' devices as the domains, its ontology beside them (the director includes
+		// ../../ontology/ontology.llp), so the director's questions are ones its rules know
+		mc, nar := os.Getenv("METISC"), os.Getenv("WHY_NARRATIVES")
+		if mc == "" || nar == "" {
+			t.Skip("METISC and WHY_NARRATIVES (a nina-narratives checkout with devices/ and ontology/) are needed")
+		}
+		for _, x := range [][2]string{{"devices", "domains"}, {"ontology", "ontology"}} {
+			os.RemoveAll(filepath.Join(root, x[1]))
+			if out, err := exec.Command("cp", "-rL", filepath.Join(nar, x[0]), filepath.Join(root, x[1])).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
 		}
 		c := exec.Command(mc, "build", ".")
 		c.Dir = filepath.Join(root, "domains")
@@ -165,18 +173,22 @@ func TestDirectorQuestionsLeaveOtherConesAlone(t *testing.T) {
 	if before.Status != "ok" {
 		t.Fatalf("%+v", before)
 	}
-	asked := 0
-	for _, q := range [][]string{{"asker(owner)", "asked(begin,airing)"}, {"asker(guest)", "asked(end,airing)"}} {
-		if _, err := s.Question(func(string) bool { return true }, func(string) bool { return false }, q...); err == nil {
-			asked++
-		}
-		s.Beat()
+	owns, keep := func(string) bool { return true }, func(string) bool { return false }
+	left, err := s.Question(owns, keep, "asker(owner)", "asked(begin,airing)")
+	if err != nil || !contains(left, "go(begin,airing)") {
+		t.Fatalf("the owner asks to begin airing: %v, err %v (want go(begin,airing))", left, err)
 	}
+	s.Beat()
+	left2, err := s.Question(owns, keep, "asker(guest)", "asked(open,lock)")
+	if err != nil || contains(left2, "go(open,lock)") || len(left2) == 0 {
+		t.Fatalf("a guest asks to open the lock: %v, err %v (want an answer that is not go)", left2, err)
+	}
+	s.Beat()
 	after := s.Why("air", r.Run, r.Seq, r.Event, WhyStopRule{})
 	if after.Status != before.Status || len(after.Entries) != len(before.Entries) || len(after.Stops) != len(before.Stops) {
-		t.Fatalf("questions (%d answered) changed the cone:\n before %+v\n after  %+v", asked, before, after)
+		t.Fatalf("the questions changed the cone:\n before %+v\n after  %+v", before, after)
 	}
-	t.Logf("%d of 2 questions answered; the cone of %s row %d is the same", asked, r.Event, r.Seq)
+	t.Logf("asked: %v, then %v; the cone of %s row %d is the same", left, left2, r.Event, r.Seq)
 }
 
 // TestWhyWhileItBeats: Why and beats at once (run with -race).
@@ -200,4 +212,13 @@ func TestWhyWhileItBeats(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func contains(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
 }
