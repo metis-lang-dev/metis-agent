@@ -163,6 +163,8 @@ type Link struct {
 	D       Director
 	T       *Tables
 	Plugins map[string]*Plugin
+	// Reserved: names no plugin may take (Add): the home's own, when the link does not hold them itself.
+	Reserved map[string]bool
 	// World: the semantic world's readings for a question about the frame's place (at(..), level_is(..), part(..))
 	World func(f Frame) []string
 	// Carry: one of her own proposals for a skill its host runs. nil: such a proposal is journaled and dropped.

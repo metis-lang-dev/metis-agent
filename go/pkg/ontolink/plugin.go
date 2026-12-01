@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/metis-lang-dev/metis-agent/go/pkg/metishome"
 	"github.com/metis-lang-dev/metis-agent/go/pkg/portlink"
 )
 
@@ -123,9 +124,55 @@ func Load(t *Tables, k Package, speaks string) (*Plugin, error) {
 func (l *Link) Add(name string, p *Plugin) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.Reserved[name] {
+		return fmt.Errorf("%s: the home has that name already", name)
+	}
 	if l.Plugins[name] != nil {
 		return fmt.Errorf("%s: she has a domain of that name already", name)
 	}
 	l.Plugins[name] = p
 	return nil
 }
+
+// PluginGate joins installed plugins to the home's director when the home's own gate is off (the default: the user,
+// 2026-12-01). It is a gate only because that is how a service gives out its director: every request of the home
+// passes, unasked and untold, whatever the director does. Only a plugin's own are asked, through L, inside
+// Service.Hold. L knows the installed plugins and none of the home's skills, so no idea of hers reaches the home
+// through it; and it is not told the home's deeds (claudia's review: no answer depends on what is going on).
+type PluginGate struct {
+	L *Link
+	g *Gate
+}
+
+var _ metishome.DirectorGate = (*PluginGate)(nil)
+
+// PluginsOnly makes it for a running director's rules. home is every name the home has (its packages, tools and
+// skills): no plugin may take one. The caller adds the plugins (Load, Link.Add); one that is refused is left out.
+func PluginsOnly(rules []string, ontology string, home []string) (*PluginGate, error) {
+	t, err := TablesOf(rules, ontology)
+	if err != nil {
+		return nil, err
+	}
+	l := &Link{T: t, Plugins: map[string]*Plugin{}, Reserved: map[string]bool{}}
+	for _, n := range home {
+		l.Reserved[n] = true
+	}
+	g, err := NewGate(l)
+	if err != nil {
+		return nil, err
+	}
+	return &PluginGate{L: l, g: g}, nil
+}
+
+func (p *PluginGate) Attach(ask metishome.Asker) { p.g.Attach(ask) }
+
+// Ask passes every request of the home.
+func (p *PluginGate) Ask(metishome.Request) (metishome.Verdict, error) {
+	return metishome.Verdict{OK: true}, nil
+}
+
+// Done tells the director nothing of them.
+func (p *PluginGate) Done(metishome.Request, metishome.Verdict, metishome.Outcome) error { return nil }
+
+// Beat tells the director what the plugins owe it.
+func (p *PluginGate) Beat() error { return p.L.Flush() }

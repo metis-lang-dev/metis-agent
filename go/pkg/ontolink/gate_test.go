@@ -842,3 +842,80 @@ func TestBeginsThatFailInAnyOrder(t *testing.T) {
 		})
 	}
 }
+
+// The home's gate off, a plugin installed: the plugin's requests are asked of the director, the home's never are.
+func TestOnlyPluginsAreAsked(t *testing.T) {
+	r := newRig(t)
+	var rules []string
+	for _, e := range r.dir.P.Events {
+		rules = append(rules, e.Name)
+	}
+	g, err := PluginsOnly(rules, filepath.Join(r.src, "ontology"), []string{"music", "home_music", "kitchen_lights"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, fails := 0, error(nil)
+	g.Attach(func(owns, keep func(string) bool, atoms ...string) ([]string, error) {
+		asked++
+		if fails != nil {
+			return nil, fails
+		}
+		return r.D.Question(atoms...)
+	})
+	p, err := Load(g.L.T, kitchenPackage(t), "nina_ontology 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.M.Close()
+	p.Readings = func(string, Frame) []string { return []string{"step_is(work)", "laid_out", "supplies"} }
+	for _, name := range []string{"music", "home_music", "kitchen_lights"} {
+		if err := g.L.Add(name, p); err == nil {
+			t.Errorf("a plugin took the home's name %q", name)
+		}
+	}
+	if err := g.L.Add("kitchen", p); err != nil || len(g.L.Plugins) != 1 {
+		t.Fatalf("%v, and the link has %d (the home's skills are not its own)", err, len(g.L.Plugins))
+	}
+	home := func(what string) {
+		t.Helper()
+		before, owed := asked, g.L.Owed()
+		for _, q := range []metishome.Request{{ID: "1", Domain: "music", Verb: "PLAY", Role: "voice"}, {ID: "2", Domain: "kitchen", Verb: "COOK"}, {}} {
+			v, err := g.Ask(q)
+			if err != nil || !v.OK {
+				t.Errorf("%s: the home's %s %s did not pass: %+v %v", what, q.Domain, q.Verb, v, err)
+			}
+			for _, st := range []string{"done", "failed"} {
+				if err := g.Done(q, v, metishome.Outcome{Status: st}); err != nil {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+		}
+		if asked != before || g.L.Owed() != owed {
+			t.Errorf("%s: the home's requests were asked or told (%d questions, %d owed)", what, asked-before, g.L.Owed()-owed)
+		}
+	}
+	home("the director well")
+	if o, err := g.L.Person("guest", "kitchen", "COOK", Frame{"recipe": "soup"}); err != nil || o.Status != "confirmed" || asked == 0 {
+		t.Errorf("CONTROL: the plugin's own request was not asked and done: %+v %v, %d questions", o, err, asked)
+	}
+	if o, err := g.L.Person("service", "kitchen", "STOP", nil); err != nil || o.Status != "declined" {
+		t.Errorf("CONTROL: the director declines none of the plugin's: %+v %v", o, err)
+	}
+	if err := g.Beat(); err != nil {
+		t.Errorf("the beat: %v", err)
+	}
+	fails = metishome.ErrDirectorFailed
+	home("the director failed")
+	if o, _ := g.L.Person("owner", "kitchen", "PAUSE", nil); o.Status != "failed" {
+		t.Errorf("CONTROL: with the director failed, the plugin's request went on: %+v", o)
+	}
+	fails = metishome.ErrDirectorBusy
+	home("the director busy")
+}
+
+// What an ontology without its tables gives is an error for the caller to go on without plugins, never a panic.
+func TestPluginsOnlyNeedsItsOntology(t *testing.T) {
+	if g, err := PluginsOnly(nil, t.TempDir(), nil); err == nil || g != nil {
+		t.Errorf("%v %v", g, err)
+	}
+}
