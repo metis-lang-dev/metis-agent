@@ -279,3 +279,35 @@ func TestWhatARuleBoundIsReadByItsVariable(t *testing.T) {
 		}
 	}
 }
+
+// The kitchen's wait says its minutes, so her own timer is a SET and not the first verb by name (ALARM).
+func TestTheKitchensWaitIsACountdown(t *testing.T) {
+	r := newRig(t)
+	b := r.Plugins["timers"].Bridge
+	if len(b.Offers["SET"].Where) == 0 {
+		t.Skip("the checkout's timers have no where yet")
+	}
+	if p, verb, why := r.offering("begin", "timer", Frame{"minutes": "20", "for": "p1", "wait": "w1"}); p != "timers" || verb != "SET" || why != "" {
+		t.Errorf("the wait's frame: %q %q %q", p, verb, why)
+	}
+	if _, o, err := r.Ask("owner", "kitchen", "COOK", nil); err != nil || o.Status != "admitted" {
+		t.Fatalf("CONTROL: %+v %v", o, err)
+	}
+	r.person("owner", "kitchen", "COOK")
+	r.step = "wait"
+	r.person("owner", "kitchen", "NEXT")
+	p := r.proposed("begin", "timer")
+	if p == nil {
+		t.Fatalf("no timer is proposed: %+v", r.carried)
+	}
+	if p.Ticket.Verb != "SET" || p.Frame["minutes"] == "" {
+		t.Errorf("proposed %s with %v", p.Ticket.Verb, p.Frame)
+	}
+	for v, o := range b.Offers { // the control: with no where, it was the first by name
+		o.Where = nil
+		b.Offers[v] = o
+	}
+	if _, verb, _ := r.offering("begin", "timer", Frame{"minutes": "20"}); verb != "ALARM" {
+		t.Errorf("CONTROL: with no where: %q", verb)
+	}
+}
