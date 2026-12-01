@@ -178,6 +178,8 @@ type Tick struct {
 	// to the card as before, journaled tick-intent-bypass. One intent at a time (the service's lock).
 	RouteIntents bool
 
+	broken string // a question's lines could not be taken away: why (question.go); no more are asked
+
 	intents   map[string]map[string]any // member → the card message, until the director forwards it
 	intentOut []map[string]any          // the replies of a forwarded intent, for Intent's caller
 
@@ -808,17 +810,6 @@ func copyMap(m map[string]string) map[string]string {
 }
 
 // ---- the person, and a stop ----
-
-// Question puts one question of the ontology to the composition's own director (DirectorLoop.Question) → what the
-// beat left, already taken away again; nil when there is no director. keep: the rules' own memory, which stays.
-func (t *Tick) Question(atoms []string, keep func(string) bool) []string {
-	if t.Dir == nil {
-		return nil
-	}
-	left := t.Dir.Question(atoms, keep)
-	t.journal("tick-question", F{"director": t.Dir.Name, "atoms": atoms, "left": left, "beat": t.Beat})
-	return left
-}
 
 // Intent is the person's intent into member d (its card): after an ask or the end, the director
 // listens again. → the replies (the outcome comes at a later beat, in Reply).

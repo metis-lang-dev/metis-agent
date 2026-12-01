@@ -22,7 +22,6 @@ package dagent
 import (
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -301,47 +300,6 @@ func anyKind(atoms []string, kinds map[string]bool) bool {
 	return false
 }
 
-// Question puts one question to the director's own rules as one beat that is no arrival: the atoms go in as world
-// lines, the rules run, and what the beat left of them and of what they produced comes back and is taken away again
-// (a second beat of retractions), except what keep says is the rules' own memory. The routing state (attention,
-// sent, the queue, the outcome) is not touched: no effect of the beat is applied. It is for rules the director
-// includes beside its routing (Nina's ontology: asked(..), became(..), noted(..) in; go(..), held(..), propose(..)
-// out). Like any beat it goes through Ops.Beat, so it is journaled and replayed as one.
-func (l *DirectorLoop) Question(atoms []string, keep func(atom string) bool) []string {
-	held := map[string]int{}
-	lines := make([]string, len(atoms))
-	for i, a := range atoms {
-		lines[i] = "+" + a
-		held[a]++
-	}
-	for _, tr := range l.Ops.Beat(l.Name, lines) {
-		for _, row := range tr {
-			for _, a := range row.Consume {
-				held[a]--
-			}
-			for _, a := range row.Produce {
-				held[a]++
-			}
-		}
-	}
-	var left, back []string
-	for a, n := range held {
-		if n <= 0 {
-			continue
-		}
-		left = append(left, a)
-		if keep == nil || !keep(a) {
-			back = append(back, fmt.Sprintf("-%s %d", a, n))
-		}
-	}
-	sort.Strings(left)
-	sort.Strings(back)
-	if len(back) > 0 {
-		l.Ops.Beat(l.Name, back)
-	}
-	return left
-}
-
 // Step runs the queued arrivals, one director beat each, their effects applied: at most limit
 // (MaxDirectorBeats when 0) in one step, the rest carried to the next → the beats run.
 func (l *DirectorLoop) Step(limit int) int {
@@ -408,33 +366,7 @@ func (l *DirectorLoop) Step(limit int) int {
 			}
 			beat.SaidAsAnswer = true
 		}
-		for _, e := range DirectorEffects(outs) {
-			switch e.Verb {
-			case "forward":
-				d, k := e.Args[0], e.Args[1]
-				goal := l.Frames.Goal(d, k)
-				beat.Goals = append(beat.Goals, [2]string{d, goal})
-				l.Ops.Instance(d, goal)
-			case "wake":
-				l.Ops.Activate(e.Args[0])
-			case "sleep":
-				l.Ops.Deactivate(e.Args[0])
-			case "tick__grant", "tick__revoke":
-				if t, ok := l.Ops.(TreeOps); ok {
-					t.Grant(e.Args[0], e.Args[1], e.Verb == "tick__grant")
-				}
-			case "tick__gen":
-				if t, ok := l.Ops.(TreeOps); ok {
-					t.Generation(e.Args...)
-				}
-			case "tick__cancel":
-				if t, ok := l.Ops.(TreeOps); ok {
-					t.Cancel(e.Args[0])
-				}
-			case "ask", "ended":
-				l.Outcome = fmt.Sprintf("%s(%s)", e.Verb, strings.Join(e.Args, ","))
-			}
-		}
+		beat.Goals = append(beat.Goals, l.carryOut(outs)...)
 		for _, s := range says {
 			l.Ops.Say(s.text, s.kind)
 		}
@@ -442,6 +374,58 @@ func (l *DirectorLoop) Step(limit int) int {
 		n++
 	}
 	return n
+}
+
+// carryOut is what the director's rules put out, done: the forwards, the wakes and sleeps, the tree's resources, the
+// outcome. → the goals forwarded.
+func (l *DirectorLoop) carryOut(outs []string) (goals [][2]string) {
+	for _, e := range DirectorEffects(outs) {
+		switch e.Verb {
+		case "forward":
+			d, k := e.Args[0], e.Args[1]
+			goal := l.Frames.Goal(d, k)
+			goals = append(goals, [2]string{d, goal})
+			l.Ops.Instance(d, goal)
+		case "wake":
+			l.Ops.Activate(e.Args[0])
+		case "sleep":
+			l.Ops.Deactivate(e.Args[0])
+		case "tick__grant", "tick__revoke":
+			if t, ok := l.Ops.(TreeOps); ok {
+				t.Grant(e.Args[0], e.Args[1], e.Verb == "tick__grant")
+			}
+		case "tick__gen":
+			if t, ok := l.Ops.(TreeOps); ok {
+				t.Generation(e.Args...)
+			}
+		case "tick__cancel":
+			if t, ok := l.Ops.(TreeOps); ok {
+				t.Cancel(e.Args[0])
+			}
+		case "ask", "ended":
+			l.Outcome = fmt.Sprintf("%s(%s)", e.Verb, strings.Join(e.Args, ","))
+		}
+	}
+	return goals
+}
+
+// Absorb carries out a beat that was no arrival of the loop's and in which a routing rule fired all the same (a line
+// that waited): as Step would have, so nothing routed is lost.
+func (l *DirectorLoop) Absorb(rows []TraceRow) {
+	var outs []string
+	for _, row := range rows {
+		ask := false
+		for _, a := range row.Produce {
+			if isDirectorOut(kindOfAtom(a)) {
+				outs = append(outs, a)
+			}
+			ask = ask || kindOfAtom(a) == "ask"
+		}
+		if ask && row.Line != "" {
+			l.Ops.Say(row.Line, "ask")
+		}
+	}
+	l.Log = append(l.Log, DirectorBeat{Arrival: "(a question's beat)", Effects: outs, Goals: l.carryOut(outs)})
 }
 
 func lowerFirst(s string) string {
