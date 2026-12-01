@@ -638,6 +638,14 @@ func kitchenPackage(t *testing.T) Package {
 	}
 	k := Package{Name: "kitchen", Dir: filepath.Join(d, "dir"), Image: filepath.Join(d, "image")}
 	os.Remove(filepath.Join(k.Image, "image.lock")) // not shipped
+	bridge := filepath.Join(k.Dir, "bridge.yaml")
+	if b, err := os.ReadFile(bridge); err != nil {
+		t.Fatal(err)
+	} else if !strings.Contains(string(b), "\nreadings:") { // a checkout from before the kitchen declared them
+		if err := os.WriteFile(bridge, append(b, kitchenReadings...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var err error
 	if k.SHA256, err = Digest(k); err != nil {
 		t.Fatal(err)

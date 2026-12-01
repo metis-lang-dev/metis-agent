@@ -113,6 +113,7 @@ func Load(t *Tables, k Package, speaks string) (*Plugin, error) {
 	for _, v := range sorted(b.Own) {
 		cmd(v, b.Own[v].Cmd)
 	}
+	why = append(why, b.checkInputs(m)...)
 	if len(why) > 0 {
 		m.Close()
 		return nil, fmt.Errorf("%s: %s", k.Name, strings.Join(why, "; "))

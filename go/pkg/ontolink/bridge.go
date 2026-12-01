@@ -141,6 +141,7 @@ type Report struct {
 	Idea     []string `yaml:"idea"`  // at most one: a deed and a class
 	Noted    []string `yaml:"noted"` // a deed and a class that happened by itself
 	Waits    bool     `yaml:"waits"` // it opens a wait of the procedure under way
+	Frame    []string `yaml:"frame"` // the values it takes (Readings.Values, or its host's)
 }
 
 type Concept struct {
@@ -159,6 +160,7 @@ type Bridge struct {
 	Reports  map[string]Report   `yaml:"reports"`
 	Noted    map[string][]string `yaml:"noted"`
 	Kind     string              `yaml:"kind"` // reads | replays, for one that offers nothing
+	Readings *Readings           `yaml:"readings"`
 
 	Verbs map[string]bool `yaml:"-"` // the domain's own verbs (its intent.yaml)
 }
@@ -243,6 +245,7 @@ func (b *Bridge) check(t *Tables, speaks string, verbs, slots map[string]bool) [
 			}
 		}
 	}
+	why = append(why, b.checkReadings()...)
 	pair := func(what string, dk []string) {
 		if len(dk) != 0 && (len(dk) != 2 || !t.Applying[[2]string{dk[0], dk[1]}]) {
 			why = append(why, fmt.Sprintf("%s: %v is not a deed that applies to one of her classes", what, dk))

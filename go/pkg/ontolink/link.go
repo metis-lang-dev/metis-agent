@@ -744,8 +744,12 @@ func (l *Link) run(p *Plugin, cmd, verb string, f Frame, cause string) (o Outcom
 		m := p.Bridge.Reports[r]
 		fr := f.with("for", id)
 		if p.Report != nil {
+			about, has := fr["for"]
 			for k, v := range p.Report(r) {
 				fr[k] = v
+			}
+			if delete(fr, "for"); has { // the link's own, whatever the report says: which procedure it is about
+				fr["for"] = about
 			}
 		}
 		if m.Waits && id != "" {
