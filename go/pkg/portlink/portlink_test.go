@@ -283,9 +283,12 @@ func TestTodaysDomainsLifted(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	offers := 0
+	owner := map[string]string{"lights": "home-assistant", "air": "home-assistant", "media": "home-assistant", "comfort": "home-assistant",
+		"scenes": "home-assistant", "agenda": "google-services", "timers": "persona", "music": "persona", "habits": "persona", "glow": "persona",
+		"temperament": "persona", "escalate": "persona"}
 	for _, p := range []string{"lights", "air", "media", "comfort", "scenes", "timers", "agenda", "music", "habits", "glow", "temperament", "escalate"} {
 		dir := filepath.Join(tmp, "devices", p)
-		raw, err := os.ReadFile(filepath.Join(lift, "bridges", p, "ontology.yaml"))
+		raw, err := os.ReadFile(filepath.Join(lift, "bridges", owner[p], p, "ontology.yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -294,6 +297,9 @@ func TestTodaysDomainsLifted(t *testing.T) {
 		if err != nil || len(why) > 0 {
 			t.Errorf("%s: %v %v", p, err, why)
 			continue
+		}
+		if b.Plugin != owner[p] {
+			t.Errorf("%s: its bridge names plugin %q, its owner is %q", p, b.Plugin, owner[p])
 		}
 		offers += len(b.Offers)
 	}
