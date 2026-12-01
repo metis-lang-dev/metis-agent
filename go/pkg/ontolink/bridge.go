@@ -99,7 +99,12 @@ type Offer struct {
 	Deed  string            `yaml:"deed"`
 	Class string            `yaml:"class"`
 	Where map[string]string `yaml:"where"` // what of the frame tells it from the domain's other verbs for this deed
-	Cmd   string            `yaml:"cmd"`   // a plugin the link runs: its command (cmd(X) in, done(X) or refused(X) out)
+	// Default: the verb her own proposal means when several verbs are one deed and it says nothing more (so it has no
+	// where; at most one for a deed on a class). Hers false: a verb her own proposals never use (nothing can show what
+	// an infrared key did).
+	Default bool   `yaml:"default"`
+	Hers    *bool  `yaml:"hers"`
+	Cmd     string `yaml:"cmd"` // a plugin the link runs: its command (cmd(X) in, done(X) or refused(X) out)
 }
 
 // Own: one of a plugin's verbs that is no deed of hers.
@@ -185,6 +190,12 @@ func (b *Bridge) check(t *Tables, speaks string, verbs map[string]bool) []string
 			why = append(why, fmt.Sprintf("%s: '%s' a %s is offered twice (no where tells them apart)", v, o.Deed, o.Class))
 		}
 		seen[key] = true
+		if o.Default && len(o.Where) > 0 {
+			why = append(why, fmt.Sprintf("%s: the default is the verb with no where", v))
+		}
+		if o.Default && o.Hers != nil && !*o.Hers {
+			why = append(why, fmt.Sprintf("%s: it is her default, and not hers", v))
+		}
 		if verbs != nil && !verbs[v] {
 			why = append(why, fmt.Sprintf("%s is not one of the domain's verbs", v))
 		}

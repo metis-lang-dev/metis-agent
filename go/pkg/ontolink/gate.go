@@ -194,16 +194,18 @@ func (l *Link) noted(t Ticket) bool {
 	return byVerb || byCmd && p.Bridge.Offers[t.Verb].Cmd != ""
 }
 
-// verbFor: the one verb of a bridge for a deed on a class. Several verbs may be one deed: each says in where what of
-// the frame tells it apart ("*": it is there), and the one that says most and fits is meant. None, or two that fit as
-// well: "ambiguous", never a guess. Verbs from skills.yaml say nothing yet: the first by name, as before.
+// verbFor: the one verb of a bridge for her own proposal of a deed on a class. Several verbs may be one deed: each says
+// in where what of the frame tells it apart ("*": it is there), and the one that says most and fits is meant. With
+// nothing said, it is the one marked default, or the only verb there is. None, or two that fit as well: "ambiguous",
+// never a guess. A verb that is not hers is none. Verbs from skills.yaml say nothing: the first by name, until ported.
 func verbFor(b *Bridge, t *Tables, deed, class string, f Frame) (verb, why string) {
 	var verbs []string
-	said := false
+	said := b.Ontology != ""
 	for _, v := range sorted(b.Offers) {
-		if o := b.Offers[v]; o.Deed == deed && t.within(class, o.Class) {
+		o := b.Offers[v]
+		if o.Deed == deed && t.within(class, o.Class) && (o.Hers == nil || *o.Hers) {
 			verbs = append(verbs, v)
-			said = said || len(o.Where) > 0
+			said = said || len(o.Where) > 0 || o.Default
 		}
 	}
 	if len(verbs) == 0 {
@@ -214,14 +216,15 @@ func verbFor(b *Bridge, t *Tables, deed, class string, f Frame) (verb, why strin
 	}
 	best, n := "", -1
 	for _, v := range verbs {
-		w, fits := b.Offers[v].Where, true
-		for k, x := range w {
+		o := b.Offers[v]
+		fits := len(o.Where) > 0 || o.Default || len(verbs) == 1
+		for k, x := range o.Where {
 			fits = fits && f[k] != "" && (x == "*" || f[k] == x)
 		}
 		switch {
-		case fits && len(w) > n:
-			best, n = v, len(w)
-		case fits && len(w) == n:
+		case fits && len(o.Where) > n:
+			best, n = v, len(o.Where)
+		case fits && len(o.Where) == n:
 			best = ""
 		}
 	}

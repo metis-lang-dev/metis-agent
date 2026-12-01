@@ -128,10 +128,12 @@ type Proposal struct {
 	Frame  Frame
 }
 
-// Said is something for her voice: a suggestion (a person decides), an alert, or a doubt's reason.
+// Said is something for her voice: a suggestion (a person decides), an alert, or a proposal of her own that nothing
+// here can carry out (cannot: not silence; Why is no_plugin or ambiguous).
 type Said struct {
-	Kind        string // suggest | alert
+	Kind        string // suggest | alert | cannot
 	Deed, Class string
+	Why         string
 	Because     []string
 }
 
@@ -557,7 +559,7 @@ func (l *Link) told(f Frame, cause string, atoms ...string) ([]string, error) {
 		switch {
 		case seen[a]: // two equal conclusions in one beat are one
 		case m != nil && m[1] == "propose":
-			if err := l.hers(m[2], m[3], f, cause); err != nil {
+			if err := l.hers(m[2], m[3], f, cause, because); err != nil {
 				return out, err
 			}
 		case m != nil && m[1] == "suggest":
@@ -616,10 +618,11 @@ func (l *Link) offering(deed, class string, f Frame) (string, string, string) {
 
 // hers: one of her own proposals. The director has decided: there is no second question. The member's own rules
 // still decide whether it can be done; their refusal is final.
-func (l *Link) hers(deed, class string, f Frame, cause string) error {
+func (l *Link) hers(deed, class string, f Frame, cause string, because []string) error {
 	plugin, verb, why := l.offering(deed, class, f)
 	if plugin == "" {
 		l.log("link", "nobody", fmt.Sprintf("her own: %s on a %s: %s", deed, class, why), cause)
+		l.say(Said{Kind: "cannot", Deed: deed, Class: class, Why: why, Because: because})
 		return nil
 	}
 	t := &ticket{Ticket: Ticket{Role: "nina", Plugin: plugin, Verb: verb, Deed: deed, Class: class}, f: f.with("plugin", plugin)}

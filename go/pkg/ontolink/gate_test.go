@@ -311,3 +311,78 @@ func TestTheKitchensWaitIsACountdown(t *testing.T) {
 		t.Errorf("CONTROL: with no where: %q", verb)
 	}
 }
+
+// Her own proposal: the default when it says nothing more; never a verb that is not hers; never a guess.
+func TestHerDefaultAndWhatIsNeverHers(t *testing.T) {
+	r := newRig(t)
+	no := false
+	music := func(d bool) *Bridge {
+		return &Bridge{Ontology: "nina_ontology 2", Offers: map[string]Offer{
+			"AGAIN":     {Deed: "begin", Class: "music", Where: map[string]string{"repeat": "last"}},
+			"PLAY":      {Deed: "begin", Class: "music", Where: map[string]string{"genre": "*"}},
+			"SOMETHING": {Deed: "begin", Class: "music", Default: d},
+		}}
+	}
+	ir := &Bridge{Ontology: "nina_ontology 2", Offers: map[string]Offer{"IR": {Deed: "begin", Class: "cooling", Hers: &no}}}
+	one := &Bridge{Ontology: "nina_ontology 2", Offers: map[string]Offer{"ON": {Deed: "begin", Class: "lighting"}}}
+	for _, c := range []struct {
+		b           *Bridge
+		deed, class string
+		f           Frame
+		verb, why   string
+	}{
+		{music(true), "begin", "music", Frame{}, "SOMETHING", ""},
+		{music(true), "begin", "music", Frame{"genre": "jazz"}, "PLAY", ""},
+		{music(false), "begin", "music", Frame{}, "", "ambiguous"}, // the control: with no default, nobody
+		{one, "begin", "lighting", Frame{}, "ON", ""},
+		{ir, "begin", "cooling", Frame{"device": "ir1", "key": "power"}, "", "no_plugin"},
+	} {
+		if v, why := verbFor(c.b, r.T, c.deed, c.class, c.f); v != c.verb || why != c.why {
+			t.Errorf("%s %s %v: %q %q, want %q %q", c.deed, c.class, c.f, v, why, c.verb, c.why)
+		}
+	}
+	bad := func(o Offer) string {
+		return strings.Join((&Bridge{Offers: map[string]Offer{"X": o}}).check(r.T, "", nil), ";")
+	}
+	if w := bad(Offer{Deed: "begin", Class: "music", Default: true, Where: map[string]string{"genre": "*"}}); !strings.Contains(w, "no where") {
+		t.Errorf("a default with a where: %q", w)
+	}
+	if w := bad(Offer{Deed: "begin", Class: "music", Default: true, Hers: &no}); !strings.Contains(w, "not hers") {
+		t.Errorf("a default that is not hers: %q", w)
+	}
+}
+
+// A rainy, humid day: she would dry the air, and nothing here does. It is said, with its reason, and not kept silent.
+func TestAProposalNobodyCanCarryOutIsSaid(t *testing.T) {
+	r := newRig(t)
+	edge := []string{"became(humidity,here,high)", "at(cooking,here)", "at(rain,outside)", "level_is(humidity,outside,high)"}
+	if _, err := r.Tell(Frame{}, edge...); err != nil {
+		t.Fatal(err)
+	}
+	var cannot []Said
+	for _, s := range r.said {
+		if s.Kind == "cannot" {
+			cannot = append(cannot, s)
+		}
+	}
+	if len(cannot) != 1 || cannot[0].Deed != "begin" || cannot[0].Class != "dehumidifying" || cannot[0].Why != "no_plugin" {
+		t.Fatalf("said %+v", r.said)
+	}
+	if b := strings.Join(cannot[0].Because, " "); !strings.Contains(b, "because(rain,humidity,high)") {
+		t.Errorf("its reason: %q", b)
+	}
+	// the control: with a dryer in the home it is carried, and nothing is said
+	r.said, r.carried = nil, nil
+	r.Plugins["dryer"] = &Plugin{Bridge: &Bridge{Plugin: "dryer", Domain: "dryer", Offers: map[string]Offer{"DRY": {Deed: "begin", Class: "dehumidifying"}}}}
+	if _, err := r.Tell(Frame{}, edge...); err != nil {
+		t.Fatal(err)
+	}
+	if r.proposed("begin", "dehumidifying") == nil {
+		t.Errorf("CONTROL: not carried: %+v", r.carried)
+	}
+	for _, s := range r.said {
+		if s.Kind == "cannot" {
+			t.Errorf("CONTROL: said %+v", s)
+		}
+	}
+}
