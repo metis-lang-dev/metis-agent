@@ -303,12 +303,12 @@ func TestTheKitchensWaitIsACountdown(t *testing.T) {
 	if p.Ticket.Verb != "SET" || p.Frame["minutes"] == "" {
 		t.Errorf("proposed %s with %v", p.Ticket.Verb, p.Frame)
 	}
-	for v, o := range b.Offers { // the control: with no where, it was the first by name
+	for v, o := range b.Offers { // the control: with no where, nothing tells them apart, and none is guessed
 		o.Where = nil
 		b.Offers[v] = o
 	}
-	if _, verb, _ := r.offering("begin", "timer", Frame{"minutes": "20"}); verb != "ALARM" {
-		t.Errorf("CONTROL: with no where: %q", verb)
+	if _, verb, why := r.offering("begin", "timer", Frame{"minutes": "20"}); verb != "" || why != "ambiguous" {
+		t.Errorf("CONTROL: with no where: %q %q", verb, why)
 	}
 }
 
