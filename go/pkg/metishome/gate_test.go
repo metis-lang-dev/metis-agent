@@ -233,3 +233,117 @@ func TestTheBeatClosesWhatHasNoOutcome(t *testing.T) {
 		t.Errorf("told %q, the young one still open: %v", e, young)
 	}
 }
+
+// busyGate is busy for its first n questions.
+type busyGate struct {
+	fakeGate
+	n, beats int
+}
+
+func (g *busyGate) Ask(q Request) (Verdict, error) {
+	g.mu.Lock()
+	g.asked = append(g.asked, q)
+	busy := g.n > 0
+	g.n--
+	g.mu.Unlock()
+	if busy {
+		return Verdict{}, ErrDirectorBusy
+	}
+	return g.ask(q)
+}
+
+func (g *busyGate) Attach(Asker) {}
+func (g *busyGate) Beat() error  { g.mu.Lock(); g.beats++; g.mu.Unlock(); return ErrDirectorBusy }
+
+// Busy is not a failure: the request waits, is asked again at each beat, and goes on once, as if it had not waited.
+func TestARequestWaitsForABusyDirector(t *testing.T) {
+	g := &busyGate{fakeGate: fakeGate{ask: pass}, n: 3}
+	s, dev, said := gated(t, g)
+	defer beating(s)()
+	if o := on(s, "owner", 5*time.Second); o.Status != "done" || dev.count() == 0 {
+		t.Fatalf("%+v, %d commands; %q", o, dev.count(), said())
+	}
+	g.mu.Lock()
+	n, beats := len(g.asked), g.beats
+	g.mu.Unlock()
+	if n != 4 || beats < 3 {
+		t.Errorf("asked %d times in %d beats, want 4: once when it came and once at each of three beats", n, beats)
+	}
+	if e := g.ends(); len(e) != 1 || !strings.HasSuffix(e[0], "tok done") {
+		t.Errorf("the gate was told %q", e)
+	}
+	for _, l := range said() {
+		if strings.HasPrefix(l, "gate error") {
+			t.Errorf("a busy director was told as a failure: %q", l)
+		}
+	}
+}
+
+// It waits a number of beats, and then ends as busy: nothing sent, and nothing for the gate to hear of.
+func TestADirectorThatStaysBusyEndsTheRequestAsBusy(t *testing.T) {
+	g := &busyGate{fakeGate: fakeGate{ask: pass}, n: 1 << 30}
+	s, dev, said := gated(t, g)
+	out := make(chan Outcome, 1)
+	go func() { out <- on(s, "owner", 20*time.Second) }()
+	waitFor(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.waiting) == 1 })
+	for i := 0; i < GateBeats-1; i++ {
+		s.Beat()
+	}
+	select {
+	case o := <-out:
+		t.Fatalf("after %d beats: %+v", GateBeats-1, o)
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.Beat()
+	if o := <-out; o != (Outcome{"busy", GateBusy}) {
+		t.Errorf("%+v", o)
+	}
+	if dev.count() != 0 || len(g.ends()) != 0 || len(s.waiting) != 0 || len(s.pending) != 0 || len(s.passed) != 0 {
+		t.Errorf("%d commands, told %q, %d waiting, %d pending, %d passed", dev.count(), g.ends(), len(s.waiting), len(s.pending), len(s.passed))
+	}
+	if l := said(); len(l) != 1 || !strings.HasPrefix(l[0], "air busy: ") {
+		t.Errorf("said %q", l)
+	}
+}
+
+// First come, first asked: a new request waits behind one that waits, though the director would answer it.
+func TestWaitingRequestsKeepTheirOrder(t *testing.T) {
+	g := &busyGate{fakeGate: fakeGate{ask: func(Request) (Verdict, error) { return Verdict{Text: "no"}, nil }}, n: 1}
+	s, _, _ := gated(t, g)
+	var mu sync.Mutex
+	var ended []string
+	var wg sync.WaitGroup
+	for i, who := range []string{"first", "second", "third"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			o := on(s, who, 20*time.Second)
+			mu.Lock()
+			ended = append(ended, who+" "+o.Status)
+			mu.Unlock()
+		}()
+		waitFor(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.waiting) == i+1 })
+	}
+	s.Beat()
+	wg.Wait()
+	var order []string
+	for _, q := range g.asked {
+		order = append(order, q.Role)
+	}
+	if strings.Join(order, " ") != "first first second third" {
+		t.Errorf("asked in the order %q", order)
+	}
+	if len(ended) != 3 || !strings.HasSuffix(ended[0], "refused") {
+		t.Errorf("ended %q", ended)
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatal("it did not happen")
+}

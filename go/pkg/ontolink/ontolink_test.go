@@ -523,3 +523,91 @@ func TestConcurrentRequests(t *testing.T) {
 		t.Errorf("8 musics begun at once: she counts %d", r.going("music"))
 	}
 }
+
+// ── a busy director ──
+
+// busyDirector is busy for its first n questions, and keeps what reached the real one.
+type busyDirector struct {
+	Director
+	n     int
+	asked []string
+	fail  string // a question with this atom fails
+}
+
+func (d *busyDirector) Question(atoms ...string) ([]string, error) {
+	if d.n > 0 {
+		d.n--
+		return nil, ErrDirectorBusy
+	}
+	for _, a := range atoms {
+		if d.fail != "" && a == d.fail {
+			return nil, errors.New("no answer")
+		}
+	}
+	d.asked = append(d.asked, atoms[0])
+	return d.Director.Question(atoms...)
+}
+
+func TestABusyDirectorIsAskedAgainAndIsNotAFailure(t *testing.T) {
+	r := newRig(t)
+	d := &busyDirector{Director: r.D, n: 1}
+	r.D = d
+	tk, o, err := r.Ask("owner", "music", "PLAY", nil)
+	if !errors.Is(err, ErrDirectorBusy) || errors.Is(err, ErrDirectorFailed) || o.Status != "busy" || tk.ID != 0 {
+		t.Fatalf("busy: %+v %+v %v", tk, o, err)
+	}
+	if len(d.asked) != 0 {
+		t.Fatalf("a busy director was asked: %v", d.asked)
+	}
+	if _, o, err = r.Ask("owner", "music", "PLAY", nil); err != nil || o.Status != "admitted" {
+		t.Fatalf("asked again: %+v %v", o, err)
+	}
+}
+
+// What happened while she was busy is not lost: it is told, before anything else is asked.
+func TestWhatHappenedWhileSheWasBusyIsToldFirst(t *testing.T) {
+	r := newRig(t)
+	tk, o, err := r.Ask("owner", "music", "PLAY", nil)
+	r.control("music may begin", err == nil && o.Status == "admitted")
+	d := &busyDirector{Director: r.D, n: 2}
+	r.D = d
+	if err := r.Done(tk, Outcome{Status: "confirmed"}); err != nil {
+		t.Fatal(err)
+	}
+	if r.Owed() != 1 || r.going("music") != 0 {
+		t.Fatalf("owed %d, going %d: want it owed and not told", r.Owed(), r.going("music"))
+	}
+	if _, o, err := r.Ask("owner", "music", "STOP", nil); !errors.Is(err, ErrDirectorBusy) || o.Status != "busy" {
+		t.Fatalf("asked before she was told what happened: %+v %v", o, err)
+	}
+	if _, o, err := r.Ask("owner", "music", "STOP", nil); err != nil || o.Status != "admitted" {
+		t.Fatalf("after: %+v %v", o, err)
+	}
+	if len(d.asked) != 2 || d.asked[0] != "noted(begin,music)" || !strings.HasPrefix(d.asked[1], "asked(end,music") {
+		t.Fatalf("the order: %v", d.asked)
+	}
+	if r.Owed() != 0 || r.going("music") != 1 {
+		t.Fatalf("owed %d, going %d: want it told once", r.Owed(), r.going("music"))
+	}
+}
+
+// One that fails is an error, and does not keep the ones behind it from being told.
+func TestAFailedOneDoesNotHoldUpWhatIsOwed(t *testing.T) {
+	r := newRig(t)
+	a, _, _ := r.Ask("owner", "music", "PLAY", nil)
+	b, o, err := r.Ask("owner", "air", "ON", nil)
+	if err != nil || o.Status != "admitted" {
+		t.Fatalf("CONTROL: airing may begin: %+v %v", o, err)
+	}
+	d := &busyDirector{Director: r.D, n: 1, fail: "noted(begin,music)"}
+	r.D = d
+	if e1, e2 := r.Done(a, Outcome{Status: "confirmed"}), r.Done(b, Outcome{Status: "confirmed"}); e1 != nil || e2 != nil || r.Owed() != 2 {
+		t.Fatalf("owed %d, %v %v: want both", r.Owed(), e1, e2)
+	}
+	if err := r.Flush(); !errors.Is(err, ErrDirectorFailed) {
+		t.Errorf("the failed one: %v", err)
+	}
+	if r.Owed() != 0 || r.going(b.Class) != 1 || r.going("music") != 0 {
+		t.Errorf("owed %d, %s %d, music %d", r.Owed(), b.Class, r.going(b.Class), r.going("music"))
+	}
+}

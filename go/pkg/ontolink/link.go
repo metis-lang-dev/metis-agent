@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/metis-lang-dev/metis-agent/go/pkg/metishome"
 	"github.com/metis-lang-dev/metis-agent/go/pkg/portlink"
 )
 
@@ -80,6 +81,17 @@ type Outcome struct {
 
 // ErrDirectorFailed: the director could not be asked. Every act of that request fails (the user, 2026-12-01).
 var ErrDirectorFailed = errors.New("ontolink: the director failed")
+
+// ErrDirectorBusy: the director is routing: nothing was asked. It is well; the host asks again at a later beat.
+var ErrDirectorBusy = metishome.ErrDirectorBusy
+
+// owed is something the director has not been told yet, because it was busy: an act that happened, an edge, a report.
+// It is told before anything else is asked, in the order it came, and is never dropped for being late.
+type owed struct {
+	f     Frame
+	cause string
+	atoms []string
+}
 
 func declined(reason string) Outcome { return Outcome{Status: "declined", Reason: reason} }
 
@@ -171,6 +183,7 @@ type Link struct {
 	nproc   int
 	tickets map[int]*ticket
 	nticket int
+	owes    []owed
 }
 
 func (l *Link) log(from, to, what, cause string) {
@@ -209,6 +222,10 @@ func (l *Link) question(f Frame, cause string, atoms ...string) ([]string, error
 	}
 	l.log("link", "director", strings.Join(atoms, " "), cause)
 	out, err := l.D.Question(in...)
+	if errors.Is(err, ErrDirectorBusy) {
+		l.log("director", "link", "busy: not asked", cause)
+		return nil, ErrDirectorBusy
+	}
 	if err != nil {
 		l.log("director", "link", "FAILED: "+err.Error(), cause)
 		return nil, fmt.Errorf("%w: %v", ErrDirectorFailed, err)
@@ -267,7 +284,14 @@ func (l *Link) ask(role, plugin, verb string, slots Frame) (Ticket, Outcome, err
 		return Ticket{}, declined("cannot"), nil
 	}
 	f := Frame(slots).with("plugin", plugin)
-	out, err := l.question(f, cause, fmt.Sprintf("asked(%s,%s)", o.Deed, o.Class), fmt.Sprintf("asker(%s)", role))
+	err := l.flush() // what she is owed comes first: the answer may depend on it
+	var out []string
+	if err == nil {
+		out, err = l.question(f, cause, fmt.Sprintf("asked(%s,%s)", o.Deed, o.Class), fmt.Sprintf("asker(%s)", role))
+	}
+	if errors.Is(err, ErrDirectorBusy) {
+		return Ticket{}, Outcome{Status: "busy", Reason: "director_busy", Deed: o.Deed, Class: o.Class}, ErrDirectorBusy
+	}
 	if err != nil {
 		return Ticket{}, Outcome{Status: "failed", Reason: "director_failed", Deed: o.Deed, Class: o.Class}, err
 	}
@@ -464,10 +488,55 @@ func (l *Link) keep(out []string) {
 	}
 }
 
+// tell: nothing is told before what she is already owed. When she is busy it is owed too (no error: it will be told).
 func (l *Link) tell(f Frame, cause string, atoms ...string) ([]string, error) {
 	if f == nil {
 		f = Frame{}
 	}
+	if len(l.owes) > 0 {
+		l.owes = append(l.owes, owed{f, cause, atoms})
+		return nil, nil
+	}
+	out, err := l.told(f, cause, atoms...)
+	if errors.Is(err, ErrDirectorBusy) {
+		l.owes = append(l.owes, owed{f, cause, atoms})
+		return nil, nil
+	}
+	return out, err
+}
+
+// Flush tells the director what she is owed (the host calls it at each beat). ErrDirectorBusy: the rest waits.
+func (l *Link) Flush() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.flush()
+}
+
+// flush: one that fails is told as failed and dropped (trying it again cannot help); the others are still told. What
+// comes up meanwhile is owed behind them.
+func (l *Link) flush() (err error) {
+	for len(l.owes) > 0 {
+		o := l.owes[0]
+		_, e := l.told(o.f, o.cause+" (told late)", o.atoms...)
+		if errors.Is(e, ErrDirectorBusy) {
+			return e
+		}
+		l.owes = l.owes[1:]
+		if e != nil && err == nil {
+			err = e
+		}
+	}
+	return err
+}
+
+// Owed is how many things the director has still to be told.
+func (l *Link) Owed() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.owes)
+}
+
+func (l *Link) told(f Frame, cause string, atoms ...string) ([]string, error) {
 	out, err := l.question(f, cause, atoms...)
 	if err != nil {
 		return nil, err
@@ -654,7 +723,7 @@ func (l *Link) Person(role, plugin, verb string, f Frame) (Outcome, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	t, o, err := l.ask(role, plugin, verb, f)
-	if errors.Is(err, ErrDirectorFailed) {
+	if errors.Is(err, ErrDirectorFailed) || errors.Is(err, ErrDirectorBusy) {
 		return o, nil
 	}
 	if err != nil || o.Status != "admitted" {

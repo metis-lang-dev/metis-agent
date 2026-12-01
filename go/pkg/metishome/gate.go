@@ -2,6 +2,7 @@ package metishome
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -42,6 +43,69 @@ type Gate interface {
 	Done(Request, Verdict, Outcome) error
 }
 
+// Asker puts a question to the composition's own director (Service.Question, for a gate: the service's lock is held,
+// so it may be used only within Ask, Done and Beat).
+type Asker func(owns, keep func(atom string) bool, atoms ...string) ([]string, error)
+
+// DirectorGate is a gate on the composition's own director. Attach gives it the director, once, before any call. Beat
+// is called after every beat's routing, before the requests that wait are asked again: what it could not tell the
+// director then, it tells now. Its ErrDirectorBusy is no failure.
+type DirectorGate interface {
+	Gate
+	Attach(Asker)
+	Beat() error
+}
+
+// A gate whose Ask answers ErrDirectorBusy was not asked: the request waits, and is asked again after each beat's
+// routing, first come first asked (a new request waits behind the ones that wait), at most GateBeats beats. Beats and
+// not seconds, so that a replay ends the same. Then it ends as "busy": nothing was done, and nothing refused it.
+var GateBeats = 10
+
+// GateBusy is what the model is told when the director stayed busy.
+const GateBusy = "Nothing was done: the part of me that checks a request is busy with something else in the home. It was not refused and nothing failed. Say 'in a moment', and you may ask for it once more."
+
+type waits struct {
+	q     Request
+	out   chan Outcome
+	beats int
+}
+
+// askWaiting: after a beat's routing. Under s.mu.
+func (s *Service) askWaiting() {
+	if g, ok := s.o.Gate.(DirectorGate); ok {
+		if err := guarded("the gate", g.Beat); err != nil && !errors.Is(err, ErrDirectorBusy) {
+			s.gateRow("not-told", Request{}, err.Error())
+			text := "Something that happened was not told to the part of me that keeps track of it."
+			s.tell(Reasoning{Kind: "error", Status: "error", Text: text, Line: "gate error: " + text})
+		}
+	}
+	busy := false
+	var still []waits
+	for _, w := range s.waiting {
+		w.beats++
+		var o *Outcome
+		if !busy {
+			o, busy = s.askGate(w.q)
+		}
+		switch {
+		case busy && w.beats < GateBeats:
+			still = append(still, w)
+			continue
+		case busy:
+			s.gateRow("busy", w.q, fmt.Sprintf("for %d beats", w.beats))
+			o = &Outcome{"busy", GateBusy}
+		case o == nil:
+			s.send(w.q, w.out)
+			continue
+		}
+		// the call may no longer be waiting for it (it answered pending): its end is told as any other's
+		w.out <- *o
+		s.tell(Reasoning{Domain: w.q.Domain, Kind: "result", Status: o.Status, Text: o.Text,
+			Line: fmt.Sprintf("%s %s: %s", w.q.Domain, o.Status, o.Text)})
+	}
+	s.waiting = still
+}
+
 type roleKey struct{}
 
 // WithRole says who asks in the calls made with the context (owner, visitor, agent).
@@ -73,23 +137,41 @@ func guarded(what string, f func() error) (err error) {
 	return f()
 }
 
-// ask puts the request to the gate. → the outcome that ends the call here, or nil: it goes on to the rules. Under s.mu.
-func (s *Service) ask(q Request) *Outcome {
+// ask puts a new request to the gate. → the outcome that ends the call here, or wait: it waits for the director;
+// neither: it goes on to the rules. Under s.mu.
+func (s *Service) ask(q Request, out chan Outcome) (o *Outcome, wait bool) {
 	if s.o.Gate == nil {
-		return nil
+		return nil, false
 	}
+	if len(s.waiting) > 0 {
+		wait = true
+	} else {
+		o, wait = s.askGate(q)
+	}
+	if wait {
+		s.gateRow("waits", q, "")
+		s.waiting = append(s.waiting, waits{q: q, out: out})
+	}
+	return o, wait
+}
+
+// askGate asks once. → the outcome that ends the request, or busy; neither: it passed. Under s.mu.
+func (s *Service) askGate(q Request) (o *Outcome, busy bool) {
 	var v Verdict
-	if err := guarded("the gate", func() (err error) { v, err = s.o.Gate.Ask(q); return }); err != nil {
+	err := guarded("the gate", func() (err error) { v, err = s.o.Gate.Ask(q); return })
+	switch {
+	case errors.Is(err, ErrDirectorBusy):
+		return nil, true
+	case err != nil:
 		s.gateRow("failed", q, err.Error())
-		return &Outcome{"error", GateFailed}
-	}
-	if !v.OK {
+		return &Outcome{"error", GateFailed}, false
+	case !v.OK:
 		s.gateRow("refused", q, v.Text)
-		return &Outcome{"refused", v.Text}
+		return &Outcome{"refused", v.Text}, false
 	}
 	s.gateRow("passed", q, "")
 	s.passed[q.ID] = passed{q, v, time.Now()}
-	return nil
+	return nil, false
 }
 
 // ended tells the gate, once, how a request it let through ended. Its failure here undoes nothing: the outcome stands,

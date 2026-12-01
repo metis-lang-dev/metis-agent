@@ -83,7 +83,8 @@ type Options struct {
 	// instance declares handles(pkg, ask_pkg)) instead of straight into the card (nina-live's redesign)
 	RouteIntents bool
 	// Gate: the ontology's director, asked before the rules see a call and told how it ended (gate.go); nil: off, a
-	// call is as it was. Not with RouteIntents: two directors would each take the request.
+	// call is as it was. With RouteIntents only a DirectorGate (the composition's own director): with another, two
+	// directors would each take the request.
 	Gate       Gate
 	OnTick     func(kind string, f map[string]any)
 	OnSurprise func(domain string, reply map[string]any) // a surprise, for the records (nil: dropped)
@@ -101,6 +102,7 @@ type Service struct {
 	pending map[string]chan Outcome
 	passed  map[string]passed  // the calls the gate let through, until it is told how they ended
 	expired map[string]Request // those it was told expired: a late outcome is named, not told
+	waiting []waits            // the calls the gate could not ask about yet (its director is busy), in order
 	nid     int
 	tools   []Tool
 	hashes  map[string]string
@@ -124,7 +126,8 @@ func Open(o Options) (*Service, error) {
 	if o.Session == "" {
 		o.Session = time.Now().Format("20060102-150405")
 	}
-	if o.Gate != nil && o.RouteIntents {
+	dg, own := o.Gate.(DirectorGate)
+	if o.Gate != nil && o.RouteIntents && !own {
 		return nil, fmt.Errorf("the gate and RouteIntents are both on: two directors would each take a request")
 	}
 	register(o.Hosts)
@@ -160,6 +163,9 @@ func Open(o Options) (*Service, error) {
 	}
 	s.hashes = s.watched()
 	s.loadTools()
+	if own {
+		dg.Attach(s.question)
+	}
 	return s, nil
 }
 
@@ -254,17 +260,14 @@ func (s *Service) Call(ctx context.Context, tool string, args map[string]any) Ou
 	s.nid++
 	id := fmt.Sprintf("t%d", s.nid)
 	role, _ := ctx.Value(roleKey{}).(string)
-	if o := s.ask(Request{ID: id, Role: role, Domain: d, Verb: verb, Args: a}); o != nil {
+	q := Request{ID: id, Role: role, Domain: d, Verb: verb, Args: a}
+	o, wait := s.ask(q, out)
+	if o != nil {
 		s.mu.Unlock()
 		return *o
 	}
-	s.pending[id] = out
-	if s.tick != nil {
-		for _, r := range s.tick.Intent(d, id, verb, a) {
-			s.reply(r)
-		}
-	} else {
-		s.serve(map[string]any{"id": id, "domain": d, "verb": verb, "args": a})
+	if !wait {
+		s.send(q, out)
 	}
 	s.mu.Unlock()
 	select {
@@ -273,6 +276,18 @@ func (s *Service) Call(ctx context.Context, tool string, args map[string]any) Ou
 	case <-ctx.Done():
 		return Outcome{"pending", "the rules have not decided yet; the outcome will come in REASONING"}
 	}
+}
+
+// send puts a request to the rules. Under s.mu.
+func (s *Service) send(q Request, out chan Outcome) {
+	s.pending[q.ID] = out
+	if s.tick != nil {
+		for _, r := range s.tick.Intent(q.Domain, q.ID, q.Verb, q.Args) {
+			s.reply(r)
+		}
+		return
+	}
+	s.serve(map[string]any{"id": q.ID, "domain": q.Domain, "verb": q.Verb, "args": q.Args})
 }
 
 // worldRelay: the scenes concluded the home's mode or mood into the world (no wish routed any more: nina-live's
@@ -335,9 +350,12 @@ func (s *Service) Beat() {
 	}
 	if s.tick != nil {
 		s.tick.Step()
-		return
+	} else {
+		s.serve(map[string]any{"clock": "beat"})
 	}
-	s.serve(map[string]any{"clock": "beat"})
+	if s.o.Gate != nil {
+		s.askWaiting()
+	}
 }
 
 // Reload rebuilds the named packages from the files on disk (a failure keeps the old rules

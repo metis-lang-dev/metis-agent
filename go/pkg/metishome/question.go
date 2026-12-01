@@ -15,6 +15,11 @@ var (
 func (s *Service) Question(owns, keep func(atom string) bool, atoms ...string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.question(owns, keep, atoms...)
+}
+
+// question: Question, under s.mu (a DirectorGate's Asker).
+func (s *Service) question(owns, keep func(atom string) bool, atoms ...string) ([]string, error) {
 	if s.tick == nil {
 		return nil, ErrDirectorFailed
 	}
