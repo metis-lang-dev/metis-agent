@@ -114,6 +114,18 @@ type Offer struct {
 	Default bool   `yaml:"default"`
 	Hers    *bool  `yaml:"hers"`
 	Cmd     string `yaml:"cmd"` // a plugin the link runs: its command (cmd(X) in, done(X) or refused(X) out)
+	// Takes: for her own proposals only, the verb's slot → the shared name in the frame that fills it. A proposal
+	// whose name is missing is not carried out, never with an empty value or a default. A lasting deed on one thing
+	// (not a procedure: the class says which) needs it: without it her proposal could not say which thing.
+	Takes map[string]string `yaml:"takes"`
+}
+
+// shared are the names a frame may give her proposals' slots from (nina-narratives ontology/PORTING.md).
+var shared = map[string]bool{"what": true}
+
+// which: a lasting deed on one particular thing, which the class alone does not name.
+func (t *Tables) which(deed, class string) bool {
+	return t.Lasting[[2]string{deed, class}] && !t.within(class, "procedure")
 }
 
 // Own: one of a plugin's verbs that is no deed of hers.
@@ -161,7 +173,7 @@ func sorted[V any](m map[string]V) []string {
 }
 
 // check: the reasons a bridge is refused; none when it is accepted.
-func (b *Bridge) check(t *Tables, speaks string, verbs map[string]bool) []string {
+func (b *Bridge) check(t *Tables, speaks string, verbs, slots map[string]bool) []string {
 	var why []string
 	if speaks != "" && b.Ontology != speaks {
 		why = append(why, fmt.Sprintf("it speaks '%s', this Nina has '%s'", b.Ontology, speaks))
@@ -205,6 +217,14 @@ func (b *Bridge) check(t *Tables, speaks string, verbs map[string]bool) []string
 		if o.Default && o.Hers != nil && !*o.Hers {
 			why = append(why, fmt.Sprintf("%s: it is her default, and not hers", v))
 		}
+		for _, slot := range sorted(o.Takes) {
+			if !shared[o.Takes[slot]] {
+				why = append(why, fmt.Sprintf("%s: takes '%s', which is no shared name", v, o.Takes[slot]))
+			}
+			if slots != nil && !slots[slot] {
+				why = append(why, fmt.Sprintf("%s: takes fills '%s', which is not one of the domain's slots", v, slot))
+			}
+		}
 		if verbs != nil && !verbs[v] {
 			why = append(why, fmt.Sprintf("%s is not one of the domain's verbs", v))
 		}
@@ -244,24 +264,29 @@ func (b *Bridge) check(t *Tables, speaks string, verbs map[string]bool) []string
 	return why
 }
 
-func verbsOf(dir string) (map[string]bool, error) {
+// intentOf: a domain's verbs and slots.
+func intentOf(dir string) (verbs, slots map[string]bool, err error) {
 	var intent struct {
 		Verbs []struct {
 			Verb string `yaml:"verb"`
 		} `yaml:"verbs"`
+		Slots map[string]yaml.Node `yaml:"slots"`
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "intent.yaml"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := yaml.Unmarshal(raw, &intent); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := map[string]bool{}
+	verbs, slots = map[string]bool{}, map[string]bool{}
 	for _, v := range intent.Verbs {
-		out[v.Verb] = true
+		verbs[v.Verb] = true
 	}
-	return out, nil
+	for s := range intent.Slots {
+		slots[s] = true
+	}
+	return verbs, slots, nil
 }
 
 // ReadBridge reads a plugin's bridge.yaml and checks it as an install would. speaks: this Nina's ontology
@@ -275,12 +300,12 @@ func ReadBridge(t *Tables, dir, speaks string) (*Bridge, []string, error) {
 	if err := yaml.Unmarshal(raw, &b); err != nil {
 		return nil, nil, err
 	}
-	verbs, err := verbsOf(dir)
+	verbs, slots, err := intentOf(dir)
 	if err != nil {
 		return nil, nil, err
 	}
 	b.Verbs = verbs
-	return &b, b.check(t, speaks, verbs), nil
+	return &b, b.check(t, speaks, verbs, slots), nil
 }
 
 // ReadSkills reads ontology/skills.yaml: the composition's own skills as deeds on classes. Each becomes a bridge whose
@@ -335,12 +360,12 @@ func ReadSkills(t *Tables, file, devices string) (map[string]*Bridge, []string, 
 				b.Offers[verb] = Offer{Deed: v.Content[0].Value, Class: v.Content[1].Value}
 			}
 		}
-		verbs, err := verbsOf(filepath.Join(devices, dom))
+		verbs, slots, err := intentOf(filepath.Join(devices, dom))
 		if err != nil {
 			return nil, nil, err
 		}
 		b.Verbs = verbs
-		for _, w := range b.check(t, "", verbs) {
+		for _, w := range b.check(t, "", verbs, slots) {
 			if !strings.Contains(w, "is offered twice") { // a skill may have several verbs for one deed (a frame tells them apart)
 				why = append(why, dom+": "+w)
 			}

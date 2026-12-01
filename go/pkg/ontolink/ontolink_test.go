@@ -393,12 +393,12 @@ func TestAnEveningWithTheKitchen(t *testing.T) {
 	if !alerted || r.phase() != "waiting" {
 		t.Errorf("unattended: alerted %v, the kitchen %s", alerted, r.phase())
 	}
-	// it gets humid while it rains: dehumidifying has nobody; airing is not proposed
-	r.readings = []string{"at(cooking,here)", "at(rain,outside)", "level_is(humidity,outside,high)"}
+	// it gets hot from the cooking: cooling has nobody
+	r.readings = []string{"at(cooking,here)"}
 	n := len(r.carried)
-	out, _ := r.Tell(Frame{}, "became(humidity,here,high)")
-	if !has(out, "propose(begin,dehumidifying)") || has(out, "propose(begin,airing)") || len(r.carried) != n || len(r.Notes) != 0 {
-		t.Errorf("humid, and rain: %v; carried %d more; notes %d", out, len(r.carried)-n, len(r.Notes))
+	out, _ := r.Tell(Frame{}, "became(temperature,here,high)")
+	if !has(out, "propose(begin,cooling)") || len(r.carried) != n || len(r.Notes) != 0 {
+		t.Errorf("hot, from the cooking: %v; carried %d more; notes %d", out, len(r.carried)-n, len(r.Notes))
 	}
 	r.readings = nil
 	if err := r.WaitOver("p2", "w1"); err != nil || r.phase() != "under_way" {
@@ -441,8 +441,8 @@ func TestARingForAWaitThatIsOverTellsNothing(t *testing.T) {
 
 func TestHerProposalForASkillGoesToItsHost(t *testing.T) {
 	r := newRig(t)
-	r.readings = []string{"at(cooking,here)", "level_is(humidity,outside,low)"}
-	if _, err := r.Tell(Frame{"room": "kitchen"}, "became(humidity,here,high)"); err != nil {
+	r.readings = []string{"at(cooking,here)"}
+	if _, err := r.Tell(Frame{"room": "kitchen"}, "became(freshness,here,low)"); err != nil {
 		t.Fatal(err)
 	}
 	p := r.proposed("begin", "airing")
@@ -457,7 +457,7 @@ func TestHerProposalForASkillGoesToItsHost(t *testing.T) {
 	if r.going("airing") != 1 {
 		t.Errorf("confirmed: going %d", r.going("airing"))
 	}
-	// a lasting idea, and one that is not hers to do, are said, not done
+	// a door, and nobody here to open it: said, not done, whether it is hers to do or only to suggest
 	r.readings = nil
 	n := len(r.carried)
 	r.Tell(nil, "idea(open,door)")
@@ -470,8 +470,8 @@ func TestHerProposalForASkillGoesToItsHost(t *testing.T) {
 // person is not made to wait for the model.
 func TestTheModelsTurn(t *testing.T) {
 	r := newRig(t)
-	r.Tell(Frame{"room": "bedroom"}, "became(humidity,here,high)")
-	r.control("nothing explains it: a note", len(r.Notes) == 1 && r.Notes[0].Atom == "why(humidity,high)" && len(r.carried) == 0)
+	r.Tell(Frame{"room": "bedroom"}, "became(freshness,here,low)")
+	r.control("nothing explains it: a note", len(r.Notes) == 1 && r.Notes[0].Atom == "why(freshness,low)" && len(r.carried) == 0)
 	release, in := make(chan bool), make(chan bool, 1)
 	r.Propose = func(n Note) (string, string, bool) { in <- true; <-release; return "begin", "airing", true }
 	done := make(chan error)
@@ -491,7 +491,7 @@ func TestTheModelsTurn(t *testing.T) {
 	if err := <-done; err != nil || r.proposed("begin", "airing") == nil || r.proposed("begin", "airing").Frame["room"] != "bedroom" {
 		t.Errorf("the model's proposal, as hers: %v %+v", err, r.carried)
 	}
-	r.Tell(nil, "became(humidity,here,high)")
+	r.Tell(nil, "became(freshness,here,low)")
 	r.Propose = func(Note) (string, string, bool) { return "begin", "rain", true }
 	n := len(r.carried)
 	if err := r.NextSlot(); err != nil || len(r.carried) != n {
@@ -512,7 +512,7 @@ func TestConcurrentRequests(t *testing.T) {
 					r.Done(tk, Outcome{Status: "confirmed"})
 				}
 			case 1:
-				r.Tell(nil, "became(humidity,here,high)")
+				r.Tell(nil, "became(freshness,here,low)")
 			default:
 				r.Person("owner", "kitchen", "NEXT", Frame{})
 			}

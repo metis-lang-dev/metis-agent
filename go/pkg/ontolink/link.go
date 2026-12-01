@@ -639,6 +639,24 @@ func (l *Link) hers(deed, class string, f Frame, cause string, because []string)
 		l.say(Said{Kind: "cannot", Deed: deed, Class: class, Why: why, Because: because})
 		return nil
 	}
+	o := l.Plugins[plugin].Bridge.Offers[verb]
+	missing := ""
+	if len(o.Takes) == 0 && (l.T.which(deed, class) || l.T.which(o.Deed, o.Class)) {
+		missing = "what" // which one? The verb has no place to be told, and its default is not hers to take
+	}
+	for _, slot := range sorted(o.Takes) {
+		v := strings.TrimSpace(f[o.Takes[slot]])
+		if v == "" {
+			missing = o.Takes[slot]
+			break
+		}
+		f = f.with(slot, v)
+	}
+	if missing != "" {
+		l.log("link", "nobody", fmt.Sprintf("her own: %s on a %s by %s %s: no %s", deed, class, plugin, verb, missing), cause)
+		l.say(Said{Kind: "cannot", Deed: deed, Class: class, Why: "no " + missing, Because: because})
+		return nil
+	}
 	t := &ticket{Ticket: Ticket{Role: "nina", Plugin: plugin, Verb: verb, Deed: deed, Class: class}, f: f.with("plugin", plugin)}
 	l.file(t)
 	l.open(t)
@@ -653,12 +671,12 @@ func (l *Link) hers(deed, class string, f Frame, cause string, because []string)
 		l.Carry(Proposal{Ticket: t.Ticket, Frame: t.f})
 		return nil
 	}
-	o, err := l.run(p, p.Bridge.Offers[verb].Cmd, verb, t.f, cause)
+	out, err := l.run(p, p.Bridge.Offers[verb].Cmd, verb, t.f, cause)
 	if err != nil {
 		l.done(t.Ticket, Outcome{Status: "failed"})
 		return err
 	}
-	return l.done(t.Ticket, o)
+	return l.done(t.Ticket, out)
 }
 
 // run: one of a plugin's commands on its own runtime: its rules decide; its reports go to her.

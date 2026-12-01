@@ -217,7 +217,7 @@ func TestWhereTellsVerbsOfOneDeedApart(t *testing.T) {
 		t.Errorf("her own proposal that says nothing: %q %q", verb, why)
 	}
 	twice := func(b *Bridge) bool {
-		return strings.Contains(strings.Join(b.check(r.T, "", nil), ";"), "offered twice")
+		return strings.Contains(strings.Join(b.check(r.T, "", nil, nil), ";"), "offered twice")
 	}
 	if twice(b) {
 		t.Error("three verbs told apart are refused")
@@ -342,7 +342,7 @@ func TestHerDefaultAndWhatIsNeverHers(t *testing.T) {
 		}
 	}
 	bad := func(o Offer) string {
-		return strings.Join((&Bridge{Offers: map[string]Offer{"X": o}}).check(r.T, "", nil), ";")
+		return strings.Join((&Bridge{Offers: map[string]Offer{"X": o}}).check(r.T, "", nil, nil), ";")
 	}
 	if w := bad(Offer{Deed: "begin", Class: "music", Default: true, Where: map[string]string{"genre": "*"}}); !strings.Contains(w, "no where") {
 		t.Errorf("a default with a where: %q", w)
@@ -352,10 +352,10 @@ func TestHerDefaultAndWhatIsNeverHers(t *testing.T) {
 	}
 }
 
-// A rainy, humid day: she would dry the air, and nothing here does. It is said, with its reason, and not kept silent.
+// It gets hot while something cooks: she would cool the room, and nothing here does. It is said, with its reason, and not kept silent.
 func TestAProposalNobodyCanCarryOutIsSaid(t *testing.T) {
 	r := newRig(t)
-	edge := []string{"became(humidity,here,high)", "at(cooking,here)", "at(rain,outside)", "level_is(humidity,outside,high)"}
+	edge := []string{"became(temperature,here,high)", "at(cooking,here)"}
 	if _, err := r.Tell(Frame{}, edge...); err != nil {
 		t.Fatal(err)
 	}
@@ -365,19 +365,19 @@ func TestAProposalNobodyCanCarryOutIsSaid(t *testing.T) {
 			cannot = append(cannot, s)
 		}
 	}
-	if len(cannot) != 1 || cannot[0].Deed != "begin" || cannot[0].Class != "dehumidifying" || cannot[0].Why != "no_plugin" {
+	if len(cannot) != 1 || cannot[0].Deed != "begin" || cannot[0].Class != "cooling" || cannot[0].Why != "no_plugin" {
 		t.Fatalf("said %+v", r.said)
 	}
-	if b := strings.Join(cannot[0].Because, " "); !strings.Contains(b, "because(rain,humidity,high)") {
+	if b := strings.Join(cannot[0].Because, " "); !strings.Contains(b, "because(cooking,temperature,high)") {
 		t.Errorf("its reason: %q", b)
 	}
-	// the control: with a dryer in the home it is carried, and nothing is said
+	// the control: with a cooler in the home it is carried, and nothing is said
 	r.said, r.carried = nil, nil
-	r.Plugins["dryer"] = &Plugin{Bridge: &Bridge{Plugin: "dryer", Domain: "dryer", Offers: map[string]Offer{"DRY": {Deed: "begin", Class: "dehumidifying"}}}}
+	r.Plugins["cooler"] = &Plugin{Bridge: &Bridge{Plugin: "cooler", Domain: "cooler", Offers: map[string]Offer{"COOL": {Deed: "begin", Class: "cooling"}}}}
 	if _, err := r.Tell(Frame{}, edge...); err != nil {
 		t.Fatal(err)
 	}
-	if r.proposed("begin", "dehumidifying") == nil {
+	if r.proposed("begin", "cooling") == nil {
 		t.Errorf("CONTROL: not carried: %+v", r.carried)
 	}
 	for _, s := range r.said {
@@ -458,5 +458,75 @@ func TestAgainPassesAndWhatItFindsIsAskedAbout(t *testing.T) {
 	g.As = nil
 	if v, _ := g.Ask(req("d", "", "habits", "AGAIN", nil)); v.OK {
 		t.Error("nobody's passed")
+	}
+}
+
+// Her own lasting deed on one particular thing is carried out only when it is known which: never with an empty value,
+// and never with the domain's default. It is tested by the link's own step (hers), so it holds whichever way the
+// director's rules let such an idea through.
+func TestHerLastingDeedNeedsToKnowWhichThing(t *testing.T) {
+	r := newRig(t)
+	entry := func(takes map[string]string) {
+		for name, p := range r.Plugins {
+			for v, o := range p.Bridge.Offers {
+				if o.Deed == "remove" && o.Class == "entry" {
+					o.Takes = takes
+					p.Bridge.Offers[v] = o
+					t.Logf("%s %s takes %v", name, v, takes)
+				}
+			}
+		}
+	}
+	try := func(deed, class string, f Frame) (carried []Proposal, said []Said) {
+		r.said, r.carried = nil, nil
+		if err := r.hers(deed, class, f, "a test", nil); err != nil {
+			t.Fatal(err)
+		}
+		return r.carried, r.said
+	}
+	no := func(what string, carried []Proposal, said []Said) {
+		t.Helper()
+		if len(carried) != 0 || len(said) != 1 || said[0].Kind != "cannot" || said[0].Why != "no what" {
+			t.Errorf("%s: carried %+v, said %+v", what, carried, said)
+		}
+	}
+	if !r.T.which("remove", "entry") || !r.T.which("open", "lock") || r.T.which("begin", "cooking") || r.T.which("add", "entry") {
+		t.Fatal("which deeds need a thing")
+	}
+	entry(nil) // the verb has no place to be told which
+	c, s := try("remove", "entry", Frame{"what": "milk"})
+	no("no takes", c, s)
+	entry(map[string]string{"summary": "what"})
+	for _, f := range []Frame{nil, {}, {"what": ""}, {"what": "  "}, {"summary": "milk"}} { // a slot of that name is no answer
+		c, s = try("remove", "entry", f)
+		no("not said which", c, s)
+	}
+	c, s = try("remove", "entry", Frame{"what": "milk"})
+	if len(c) != 1 || len(s) != 0 || c[0].Frame["summary"] != "milk" {
+		t.Errorf("CONTROL: said which: carried %+v, said %+v", c, s)
+	}
+	r.Plugins["doors"] = &Plugin{Bridge: &Bridge{Plugin: "doors", Domain: "doors", Offers: map[string]Offer{"UNLOCK": {Deed: "open", Class: "lock"}}}}
+	c, s = try("open", "lock", Frame{"what": "front"})
+	no("a lock, and no place to say which", c, s)
+	// CONTROL: what is easily taken back needs none of it
+	if c, _ = try("begin", "music", nil); len(c) != 1 {
+		t.Errorf("music: carried %+v", c)
+	}
+}
+
+func TestWhatTakesMayName(t *testing.T) {
+	r := newRig(t)
+	why := func(takes map[string]string) string {
+		b := &Bridge{Offers: map[string]Offer{"REMOVE": {Deed: "remove", Class: "entry", Takes: takes}}}
+		return strings.Join(b.check(r.T, "", nil, map[string]bool{"summary": true}), "; ")
+	}
+	if w := why(map[string]string{"summary": "what"}); strings.Contains(w, "takes") {
+		t.Errorf("CONTROL: %q", w)
+	}
+	if w := why(map[string]string{"summary": "item"}); !strings.Contains(w, "no shared name") {
+		t.Errorf("a name of its own: %q", w)
+	}
+	if w := why(map[string]string{"title": "what"}); !strings.Contains(w, "not one of the domain's slots") {
+		t.Errorf("a slot it has not: %q", w)
 	}
 }
