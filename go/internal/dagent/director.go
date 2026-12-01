@@ -22,6 +22,7 @@ package dagent
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -298,6 +299,47 @@ func anyKind(atoms []string, kinds map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// Question puts one question to the director's own rules as one beat that is no arrival: the atoms go in as world
+// lines, the rules run, and what the beat left of them and of what they produced comes back and is taken away again
+// (a second beat of retractions), except what keep says is the rules' own memory. The routing state (attention,
+// sent, the queue, the outcome) is not touched: no effect of the beat is applied. It is for rules the director
+// includes beside its routing (Nina's ontology: asked(..), became(..), noted(..) in; go(..), held(..), propose(..)
+// out). Like any beat it goes through Ops.Beat, so it is journaled and replayed as one.
+func (l *DirectorLoop) Question(atoms []string, keep func(atom string) bool) []string {
+	held := map[string]int{}
+	lines := make([]string, len(atoms))
+	for i, a := range atoms {
+		lines[i] = "+" + a
+		held[a]++
+	}
+	for _, tr := range l.Ops.Beat(l.Name, lines) {
+		for _, row := range tr {
+			for _, a := range row.Consume {
+				held[a]--
+			}
+			for _, a := range row.Produce {
+				held[a]++
+			}
+		}
+	}
+	var left, back []string
+	for a, n := range held {
+		if n <= 0 {
+			continue
+		}
+		left = append(left, a)
+		if keep == nil || !keep(a) {
+			back = append(back, fmt.Sprintf("-%s %d", a, n))
+		}
+	}
+	sort.Strings(left)
+	sort.Strings(back)
+	if len(back) > 0 {
+		l.Ops.Beat(l.Name, back)
+	}
+	return left
 }
 
 // Step runs the queued arrivals, one director beat each, their effects applied: at most limit

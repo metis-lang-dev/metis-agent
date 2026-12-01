@@ -366,3 +366,31 @@ func TestAPlannerThatTakesAResultAndSendsNoGoalRePlans(t *testing.T) {
 		t.Fatal("a specialist's rule is no re-plan")
 	}
 }
+
+// A question is one beat that is no arrival: what it leaves is taken away again, but the rules' own memory.
+func TestAQuestionLeavesNothingBehindButTheRulesMemory(t *testing.T) {
+	var beats [][]string
+	ops := &fakeOps{beat: func(name string, lines []string) [][]TraceRow {
+		beats = append(beats, lines)
+		if len(beats) > 1 {
+			return nil
+		}
+		return [][]TraceRow{{
+			{Kind: "clause", Consume: []string{"noted(begin,music)"}, Produce: []string{"going(music)"}},
+			{Kind: "clause", Consume: []string{"asked(begin,washing)"}, Produce: []string{"held(begin,washing)", "weigh(begin,washing)"}},
+			{Kind: "clause", Consume: []string{"weigh(begin,washing)"}, Produce: []string{"doubt(begin,washing)"}},
+		}}
+	}}
+	loop := NewDirectorLoop("director", DirectorFacts{}, nil, ops)
+	left := loop.Question([]string{"asked(begin,washing)", "asker(owner)", "noted(begin,music)"}, func(a string) bool { return strings.HasPrefix(a, "going(") })
+	want := []string{"asker(owner)", "doubt(begin,washing)", "going(music)", "held(begin,washing)"}
+	if strings.Join(left, " ") != strings.Join(want, " ") {
+		t.Errorf("left: %v", left)
+	}
+	if len(beats) != 2 || strings.Join(beats[1], " ") != "-asker(owner) 1 -doubt(begin,washing) 1 -held(begin,washing) 1" {
+		t.Errorf("the beats: %v", beats)
+	}
+	if len(loop.Log) != 0 || len(loop.Queue) != 0 || loop.Outcome != "" {
+		t.Errorf("a question touched the routing: %+v", loop)
+	}
+}
