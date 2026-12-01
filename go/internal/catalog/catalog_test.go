@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -307,5 +308,85 @@ func TestScanFollowsLinkedPackagesAndNeverLoops(t *testing.T) {
 	link(filepath.Join(top, "other", "domains"), filepath.Join(devices, "domains", "extra")) // extra/timers: a second real one
 	if _, err := Scan(root); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Errorf("a second timers: %v, want refused as twice", err)
+	}
+}
+
+// names: the packages found, each as name@its folder's name, sorted ("" and the error when Scan fails).
+func names(ms map[string]Manifest, err error) string {
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	var o []string
+	for n, m := range ms {
+		o = append(o, n+"@"+filepath.Base(m.Dir))
+	}
+	sort.Strings(o)
+	return strings.Join(o, " ")
+}
+
+// A package keeps its own name: a link to it is an alias, whether it sorts before or after it, at the same level or
+// higher up (a link that reaches the package before its real folder, deeper down, is walked). nina-lead's review.
+func TestScanAnAliasNeverRenamesAPackage(t *testing.T) {
+	t.Setenv("METIS_HOME", "")
+	for _, alias := range []string{"alias", "zalias"} {
+		top := t.TempDir()
+		writePkg(t, top, "lights")
+		d := filepath.Join(top, "domains")
+		os.Symlink(filepath.Join(d, "lights"), filepath.Join(d, alias))
+		if got := names(Scan(top)); got != "lights@lights" {
+			t.Errorf("an alias %s: %s, want lights@lights", alias, got)
+		}
+	}
+	top := t.TempDir() // across levels: domains/a → deep, and the package is deep/x/lights
+	writePkg(t, filepath.Join(top, "domains", "deep", "x"), "lights")
+	d := filepath.Join(top, "domains")
+	os.Symlink(filepath.Join(d, "deep"), filepath.Join(d, "a"))
+	os.Symlink(filepath.Join(d, "deep", "x", "domains", "lights"), filepath.Join(d, "b"))
+	if got := names(Scan(top)); got != "lights@lights" {
+		t.Errorf("links higher up: %s, want lights@lights", got)
+	}
+}
+
+// A broken domain.yaml link is an error, as it always was; a broken link to anything else is skipped.
+func TestScanABrokenManifestLinkIsAnError(t *testing.T) {
+	t.Setenv("METIS_HOME", "")
+	top := t.TempDir()
+	writePkg(t, top, "lights")
+	d := filepath.Join(top, "domains")
+	os.Symlink("/nowhere/thing", filepath.Join(d, "gone"))
+	if got := names(Scan(top)); got != "lights@lights" {
+		t.Errorf("a broken link to something else: %s, want it skipped", got)
+	}
+	os.MkdirAll(filepath.Join(d, "air"), 0o755)
+	os.Symlink("/nowhere/domain.yaml", filepath.Join(d, "air", "domain.yaml"))
+	if got := names(Scan(top)); !strings.HasPrefix(got, "ERROR ") || !strings.Contains(got, "air") {
+		t.Errorf("a broken domain.yaml link: %s, want an error naming it", got)
+	}
+}
+
+// A link to a folder that cannot be read is skipped, as before; a real folder that cannot be read is an error.
+func TestScanAnUnreadableLinkIsSkippedARealFolderIsNot(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	t.Setenv("METIS_HOME", "")
+	top := t.TempDir()
+	writePkg(t, top, "lights")
+	shut := filepath.Join(top, "shut")
+	os.MkdirAll(shut, 0o755)
+	os.Symlink(shut, filepath.Join(top, "domains", "shut"))
+	os.Chmod(shut, 0)
+	defer os.Chmod(shut, 0o755)
+	if got := names(Scan(top)); got != "lights@lights" {
+		t.Errorf("a link to a folder that cannot be read: %s, want it skipped", got)
+	}
+	top2 := t.TempDir()
+	writePkg(t, top2, "lights")
+	real := filepath.Join(top2, "domains", "closed")
+	os.MkdirAll(real, 0o755)
+	os.Chmod(real, 0)
+	defer os.Chmod(real, 0o755)
+	if got := names(Scan(top2)); !strings.HasPrefix(got, "ERROR ") {
+		t.Errorf("a real folder that cannot be read: %s, want an error", got)
 	}
 }

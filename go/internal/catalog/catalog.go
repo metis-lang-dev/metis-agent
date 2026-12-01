@@ -281,62 +281,118 @@ func scanDir(root string) (map[string]Manifest, error) {
 	if _, err := os.Stat(base); err != nil {
 		return out, nil
 	}
-	// a domains that is a link (nina-live's catalog/domains → nina-narratives' devices), and packages there that are
-	// links into a plugin's repository (devices/lights → nina-ha-plugin/domains/lights): every link to a folder is
-	// followed, each real folder walked once, so a link back up never loops; the manifests keep the paths under root
+	// a domains that is a link (nina-live's catalog/domains → nina-narratives' devices): its target is walked, and the
+	// manifests keep the paths under root. Two passes, so a package keeps its own name and its own errors:
+	//   1. the real folders, no link followed (WalkDir follows none): every package there, as it always was found;
+	//   2. then the links to folders (devices/lights → nina-ha-plugin/domains/lights): a package found only through a
+	//      link is added under the link's name; one whose real folder pass 1 (or an earlier link) found is not added
+	//      again (an alias of it, at any level). Each real folder is walked once, so a link back up never loops. A link
+	//      to a folder that cannot be read is skipped; a broken domain.yaml link is an error, as in pass 1.
 	real, err := filepath.EvalSymlinks(base)
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
-	var walk func(dir, shown string) error
-	walk = func(dir, shown string) error {
-		if seen[dir] {
-			return nil
-		}
-		seen[dir] = true
-		es, err := os.ReadDir(dir)
+	found := map[string]bool{} // the real folders of the packages found
+	add := func(at string) error {
+		m, err := CheckManifest(at)
 		if err != nil {
 			return err
 		}
+		if prev, dup := out[m.Name]; dup {
+			return fmt.Errorf("domain %q twice: %s and %s", m.Name, prev.Dir, m.Dir)
+		}
+		out[m.Name] = m
+		if r, err := filepath.EvalSymlinks(filepath.Dir(at)); err == nil {
+			found[r] = true
+		}
+		return nil
+	}
+	err = filepath.WalkDir(real, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "__pycache__") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || d.Name() != "domain.yaml" {
+			return nil
+		}
+		if rel, e := filepath.Rel(real, p); e == nil {
+			p = filepath.Join(base, rel)
+		}
+		return add(p)
+	})
+	if err != nil {
+		return nil, err
+	}
+	walked := map[string]bool{}
+	// under: dir is reached through a link (its packages are pass 2's); target: dir is that link's own folder
+	var links func(dir, shown string, under, target bool) error
+	links = func(dir, shown string, under, target bool) error {
+		if walked[dir] {
+			return nil
+		}
+		walked[dir] = true
+		es, err := os.ReadDir(dir)
+		if err != nil {
+			if target {
+				return nil // a link to a folder that cannot be read: skipped
+			}
+			return err
+		}
+		pending := []string{} // links last at this level, so a real sibling is walked first
 		for _, e := range es {
 			if e.Name() == ".git" || e.Name() == "__pycache__" {
 				continue
 			}
 			p, at := filepath.Join(dir, e.Name()), filepath.Join(shown, e.Name())
-			isDir := e.IsDir()
-			if e.Type()&fs.ModeSymlink != 0 {
-				t, err := filepath.EvalSymlinks(p)
-				if err != nil {
-					continue // a broken link: nothing there, as before
-				}
-				fi, err := os.Stat(t)
-				if err != nil {
-					continue
-				}
-				p, isDir = t, fi.IsDir()
-			}
-			if isDir {
-				if err := walk(p, at); err != nil {
-					return err
+			if e.Type()&fs.ModeSymlink == 0 {
+				if e.IsDir() {
+					if err := links(p, at, under, false); err != nil {
+						return err
+					}
+				} else if e.Name() == "domain.yaml" && under && !found[dir] {
+					if err := add(at); err != nil {
+						return err
+					}
 				}
 				continue
 			}
-			if e.Name() != "domain.yaml" {
-				continue
-			}
-			m, err := CheckManifest(at)
+			pending = append(pending, e.Name())
+		}
+		for _, n := range pending {
+			p, at := filepath.Join(dir, n), filepath.Join(shown, n)
+			t, err := filepath.EvalSymlinks(p)
 			if err != nil {
+				if n == "domain.yaml" {
+					return add(at) // a broken manifest link: its error, as pass 1 gives it
+				}
+				continue // a broken link to anything else: nothing there
+			}
+			fi, err := os.Stat(t)
+			if err != nil {
+				continue
+			}
+			if !fi.IsDir() {
+				if n == "domain.yaml" && !found[dir] {
+					if r, e := filepath.EvalSymlinks(dir); e != nil || !found[r] {
+						if err := add(at); err != nil {
+							return err
+						}
+					}
+				}
+				continue
+			}
+			if found[t] {
+				continue // an alias of a package already found by its own name
+			}
+			if err := links(t, at, true, true); err != nil {
 				return err
 			}
-			if prev, dup := out[m.Name]; dup {
-				return fmt.Errorf("domain %q twice: %s and %s", m.Name, prev.Dir, m.Dir)
-			}
-			out[m.Name] = m
 		}
 		return nil
 	}
-	err = walk(real, base)
+	err = links(real, base, false, false)
 	if err != nil {
 		return nil, err
 	}
