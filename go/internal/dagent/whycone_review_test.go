@@ -110,3 +110,76 @@ func TestAnInputThatPutsInAndTakesAwayTheSameAtom(t *testing.T) {
 		t.Errorf("CONTROL: tried %v", tried)
 	}
 }
+
+// claudia's review: what is taken back whole made nothing (the real director: metishome's TestAPutBackQuestionIsNoMaker).
+func TestPutBackGivesTheMakersBack(t *testing.T) {
+	for _, put := range []bool{false, true} {
+		f := newFeeder(map[string]int{"base": 1})
+		first := f.row("clause", "first", "", "", "a")
+		was, counts := f.x.makersOf([]string{"a", "base", "absent"}), map[string]int{"a": 1, "base": 1}
+		again := f.row("clause", "again", "a base", "", "a base new") // used up and made again: the counts do not change
+		f.row("exo", "do -new", "new", "", "")
+		if put {
+			f.x.putBack(was, counts)
+		}
+		use := f.row("clause", "use", "a base", "", "")
+		c := f.x.Cone(WhyAsk{Row: use, Rule: "use", Stop: WhyFull})
+		want, stops := []int{first, again, use}, []string{"start 0 base->2"}
+		if put {
+			want, stops = []int{first, use}, []string{"start 0 base->4"}
+		}
+		if c.Status != "ok" || !eq(rowsOf(c), want) || !eq(stopsOf(c), stops) {
+			t.Fatalf("put back %v: rows %v (want %v), stops %v (want %v)", put, rowsOf(c), want, stopsOf(c), stops)
+		}
+	}
+}
+
+func TestPutBackThatDisagreesTurnsTheIndexOff(t *testing.T) {
+	f := newFeeder(nil)
+	f.row("clause", "make", "", "", "a")
+	was := f.x.makersOf([]string{"a"})
+	f.row("clause", "more", "", "", "a")
+	f.x.putBack(was, map[string]int{"a": 1}) // there are 2
+	if off := f.x.Off(); off != "a was put back to 1, and is 2 in the index" {
+		t.Fatalf("off: %q", off)
+	}
+	f.x.putBack(was, map[string]int{"a": 1}) // off: nothing happens
+	(*WhyIndex)(nil).putBack((*WhyIndex)(nil).makersOf([]string{"a"}), nil)
+}
+
+func TestTheLimitSaysHowManyMakersWereLetGo(t *testing.T) {
+	f := newFeeder(nil)
+	for i := 0; i < WhyMaxMakers+3; i++ {
+		f.row("clause", "make", "", "", "a")
+	}
+	use := f.row("clause", "use", "a", "", "")
+	n := 0
+	for _, s := range f.x.Cone(WhyAsk{Row: use, Rule: "use", Stop: WhyFull}).Stops {
+		if s.Kind == "limit" && s.Row == 0 {
+			n += s.Count
+		}
+	}
+	if n != 3 {
+		t.Fatalf("%d makers let go, want 3", n)
+	}
+}
+
+func TestAFaultInTheConeIsNotTheCallers(t *testing.T) {
+	f := newFeeder(nil)
+	told := 0
+	f.x.OnOff = func(string) { told++ }
+	r := f.row("clause", "make", "", "", "a")
+	whyFault = func(int) { panic("in the cone") }
+	defer func() { whyFault = nil }()
+	for i := 0; i < 2; i++ {
+		c := f.x.Cone(WhyAsk{Row: r, Rule: "make", Stop: WhyFull})
+		if c.Status != "unavailable" || c.Why != "a fault in the cone of row 1: in the cone" || len(c.Entries) != 0 || c.Root != r {
+			t.Fatalf("%+v", c)
+		}
+	}
+	if told != 1 {
+		t.Fatalf("told %d times", told)
+	}
+	whyFault = nil
+	f.row("clause", "make", "", "", "a") // and the rows go on
+}

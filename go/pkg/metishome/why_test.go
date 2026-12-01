@@ -2,16 +2,21 @@ package metishome
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	semhome "github.com/metis-lang-dev/metis-worlds/libs/semantic-world/go/home"
 
+	"github.com/metis-lang-dev/metis-agent/go/internal/dagent"
 	"github.com/metis-lang-dev/metis-agent/go/internal/host"
 )
 
@@ -222,4 +227,64 @@ func contains(xs []string, x string) bool {
 		}
 	}
 	return false
+}
+
+// TestAPutBackQuestionIsNoMaker: a question whose beat routed is taken back whole, so it made nothing. In the
+// director's OWN cones (a question changes no other shell), what it made is no later row's maker, and what it used up
+// and got back has the makers it had. To make its beat route, with no rule changed, next_up is said not to be the
+// asker's. The control is the same evening without that question.
+func TestAPutBackQuestionIsNoMaker(t *testing.T) {
+	cones := func(put bool) (out map[string][]string) {
+		s, _ := opened(t, Options{Composed: true}, "air")
+		name := s.tick.Dir.Name
+		sh := dagent.ServedAgent(s.srv, name).Sh
+		keep := func(x string) bool { return strings.HasPrefix(x, "going(") }
+		all := func(string) bool { return true }
+		ask := func(owns func(string) bool, want error, atoms ...string) {
+			t.Helper()
+			if _, err := s.Question(owns, keep, atoms...); !errors.Is(err, want) {
+				t.Fatalf("%v: %v, want %v", atoms, err, want)
+			}
+		}
+		ask(all, nil, "noted(begin,music)")
+		ask(all, nil, "noted(begin,cooking)")
+		if put {
+			n := len(sh.Rows)
+			ask(func(x string) bool { return !strings.HasPrefix(x, "next_up(") }, ErrDirectorBusy, "noted(begin,music)", "noted(end,cooking)")
+			if len(sh.Rows) < n+5 || sh.Counts.N["going(music)"] != 1 || sh.Counts.N["going(cooking)"] != 1 {
+				t.Fatalf("the question did not run and go back: %d rows, %v", len(sh.Rows)-n, sh.Counts.Map())
+			}
+		}
+		out = map[string][]string{}
+		for _, k := range []string{"music", "cooking"} {
+			n := len(sh.Rows)
+			ask(all, nil, "noted(end,"+k+")")
+			for i := n; i < len(sh.Rows); i++ {
+				ev := sh.Rows[i].Ev.Name
+				if sh.Rows[i].Kind == "exo" || !strings.HasPrefix(ev, "see_end") {
+					continue
+				}
+				c := s.Why(name, sh.Run, i+1, ev, WhyStopRule{})
+				if c.Status != "ok" {
+					t.Fatalf("%s: %+v", ev, c)
+				}
+				for _, e := range c.Entries {
+					for _, g := range e.Gave {
+						out[k] = append(out[k], fmt.Sprintf("%s gave %s, one of %v", e.Rule, g.Atom, g.OneOf))
+					}
+				}
+				for _, x := range c.Stops {
+					out[k] = append(out[k], fmt.Sprintf("%s %s for %s, one of %v", x.Kind, x.Rule, x.Atom, x.OneOf))
+				}
+				sort.Strings(out[k])
+			}
+		}
+		return out
+	}
+	want, got := cones(false), cones(true)
+	for _, k := range []string{"music", "cooking"} {
+		if len(want[k]) == 0 || !reflect.DeepEqual(got[k], want[k]) {
+			t.Errorf("the end of the %s:\n  with the question put back %q\n  without it                 %q", k, got[k], want[k])
+		}
+	}
 }

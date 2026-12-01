@@ -137,6 +137,13 @@ func (t *Tick) Question(atoms []string, of Asked) (left []string, err error) {
 	} else if why != "" {
 		return nil, ErrDirectorBusy
 	}
+	var owned []string
+	for x := range before {
+		if of.Owns(x) {
+			owned = append(owned, x)
+		}
+	}
+	made := a.Sh.Why.makersOf(owned)
 	lines := make([]string, len(atoms))
 	for i, x := range atoms {
 		lines[i] = "+" + x
@@ -186,6 +193,12 @@ func (t *Tick) Question(atoms []string, of Asked) (left []string, err error) {
 			return nil, e
 		}
 	}
+	for x := range made { // the memory a question keeps has the makers it has now
+		if !routed && of.Keep(x) {
+			delete(made, x)
+		}
+	}
+	a.Sh.Why.putBack(made, before)
 	if routed {
 		why = "its beat routed"
 		t.Dir.Absorb(rows)

@@ -42,7 +42,7 @@ var (
 type whyMakers struct {
 	rows    []int // rows, oldest first
 	base    bool  // the base state holds some of the tokens
-	dropped bool  // more makers than WhyMaxMakers were there: the oldest were let go
+	dropped int   // how many more there were than WhyMaxMakers: the oldest were let go
 }
 
 func (m whyMakers) clone() whyMakers {
@@ -55,7 +55,7 @@ type WhyLink struct {
 	Read    bool   `json:"read,omitempty"` // read ($), not consumed
 	Makers  []int  `json:"makers,omitempty"`
 	Base    bool   `json:"base,omitempty"`
-	Dropped bool   `json:"dropped,omitempty"`
+	Dropped int    `json:"dropped,omitempty"` // how many older possible makers were let go (WhyMaxMakers)
 }
 
 // OneOf: more than one possible maker (the base counts as one).
@@ -64,7 +64,7 @@ func (l WhyLink) OneOf() bool {
 	if l.Base {
 		n++
 	}
-	return n > 1 || l.Dropped
+	return n+l.Dropped > 1
 }
 
 type whyRec struct {
@@ -165,8 +165,8 @@ func (x *WhyIndex) add(n, beat int, r FiredRow, after map[string]int) {
 		if k := len(m.rows); k == 0 || m.rows[k-1] != n { // an atom listed twice: one maker
 			m.rows = append(m.rows, n)
 		}
-		if len(m.rows) > WhyMaxMakers {
-			m.rows, m.dropped = m.rows[len(m.rows)-WhyMaxMakers:], true
+		if k := len(m.rows) - WhyMaxMakers; k > 0 {
+			m.rows, m.dropped = m.rows[k:], m.dropped+k
 		}
 		x.makers[c.Atom] = m
 		touched[c.Atom] = true
@@ -183,6 +183,44 @@ func (x *WhyIndex) add(n, beat int, r FiredRow, after map[string]int) {
 		delete(x.recs, x.order[0])
 		x.evicted = x.order[0]
 		x.order = x.order[1:]
+	}
+}
+
+// makersOf is a copy of the atoms' makers now, for putBack.
+func (x *WhyIndex) makersOf(atoms []string) map[string]whyMakers {
+	if x == nil {
+		return nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	was := map[string]whyMakers{}
+	for _, a := range atoms {
+		if m, ok := x.makers[a]; ok { // none when it is off
+			was[a] = m.clone()
+		}
+	}
+	return was
+}
+
+// putBack: each of these atoms is again as it was when makersOf copied its makers, because what happened since was
+// taken back whole (a director's question). So they are its makers again: not the rows that were taken back, nor the
+// row that took them back. An atom that was not there then has no makers now, as its count is 0 again. counts is how
+// many there were then. If one is not so now, the index is wrong and turns itself off: it does not guess.
+func (x *WhyIndex) putBack(was map[string]whyMakers, counts map[string]int) {
+	if x == nil {
+		return
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.off != "" {
+		return
+	}
+	for a, m := range was {
+		if x.counts[a] != counts[a] {
+			x.turnOff(fmt.Sprintf("%s was put back to %d, and is %d in the index", a, counts[a], x.counts[a]))
+			return
+		}
+		x.makers[a] = m
 	}
 }
 
@@ -231,7 +269,7 @@ type WhyStop struct {
 	Rule  string `json:"rule,omitempty"`
 	Atom  string `json:"atom,omitempty"`
 	To    int    `json:"to"`              // the row that took it
-	Count int    `json:"count,omitempty"` // repeat: how often that rule is behind it
+	Count int    `json:"count,omitempty"` // repeat: how often that rule is behind it; limit with no row: the makers let go
 	OneOf bool   `json:"one_of,omitempty"`
 }
 
@@ -245,9 +283,10 @@ type WhyCone struct {
 	Stops   []WhyStop  `json:"stops,omitempty"`
 }
 
-// Cone walks back from one row. The result is the caller's own (copied under the index's lock).
-func (x *WhyIndex) Cone(q WhyAsk) WhyCone {
-	out := WhyCone{Root: q.Row, Stop: q.Stop}
+// Cone walks back from one row. The result is the caller's own (copied under the index's lock). A fault turns the
+// index off, as in add, and never reaches the caller.
+func (x *WhyIndex) Cone(q WhyAsk) (out WhyCone) {
+	out = WhyCone{Root: q.Row, Stop: q.Stop}
 	if x == nil {
 		out.Status, out.Why = "unavailable", "no index"
 		return out
@@ -257,6 +296,15 @@ func (x *WhyIndex) Cone(q WhyAsk) WhyCone {
 	if x.off != "" {
 		out.Status, out.Why = "unavailable", x.off
 		return out
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			x.turnOff(fmt.Sprintf("a fault in the cone of row %d: %v", q.Row, p))
+			out = WhyCone{Status: "unavailable", Why: x.off, Root: q.Row, Stop: q.Stop}
+		}
+	}()
+	if whyFault != nil {
+		whyFault(q.Row)
 	}
 	root, ok := x.recs[q.Row]
 	switch {
@@ -319,8 +367,8 @@ func (x *WhyIndex) Cone(q WhyAsk) WhyCone {
 			if l.Base {
 				out.Stops = append(out.Stops, WhyStop{Kind: "start", Atom: l.Atom, To: r, OneOf: one})
 			}
-			if l.Dropped {
-				out.Stops = append(out.Stops, WhyStop{Kind: "limit", Atom: l.Atom, To: r, OneOf: one})
+			if l.Dropped > 0 {
+				out.Stops = append(out.Stops, WhyStop{Kind: "limit", Atom: l.Atom, To: r, Count: l.Dropped, OneOf: one})
 			}
 			for i := len(l.Makers) - 1; i >= 0; i-- {
 				m := l.Makers[i]
