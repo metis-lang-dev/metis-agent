@@ -195,6 +195,16 @@ func (v *Vocab) applies(act, class string) bool {
 	return false
 }
 
+// within: the class is the other, or under it.
+func (v *Vocab) within(class, other string) bool {
+	for c, n := class, 0; c != "" && n < 32; c, n = v.IsA[c], n+1 {
+		if c == other {
+			return true
+		}
+	}
+	return false
+}
+
 func has(xs []string, x string) bool {
 	for _, y := range xs {
 		if y == x {
@@ -211,6 +221,18 @@ type Offer struct {
 	Act    string `yaml:"act"`
 	Class  string `yaml:"class"`
 	Intent string `yaml:"intent"`
+	// Where: the frame this offer is for (a key's value, or "*" for any value); none: the default for its act and class
+	Where map[string]string `yaml:"where"`
+}
+
+// fits: the frame meets the offer's condition.
+func (o Offer) fits(f map[string]string) bool {
+	for k, want := range o.Where {
+		if got, ok := f[k]; !ok || (want != "*" && got != want) {
+			return false
+		}
+	}
+	return true
 }
 
 // Ask: one of the plugin's outcomes, as a request to the director.
@@ -230,6 +252,7 @@ type Bridge struct {
 	Own     []string            `yaml:"own"`
 	Words   map[string][]string `yaml:"words"`
 	Reasons map[string]string   `yaml:"reasons"`
+	Kind    string              `yaml:"kind"` // reads | replays: a bridge that offers and asks nothing says which
 
 	Verbs map[string]string `yaml:"-"` // intent verb → its command atom (intent.yaml's map)
 }
@@ -261,11 +284,18 @@ func ReadBridge(v *Vocab, dir string) (*Bridge, []string, error) {
 	for _, m := range intent.Map {
 		b.Verbs[m.Verb] = m.Atom
 	}
-	srcb, err := os.ReadFile(filepath.Join(dir, b.Domain+".llp"))
-	if err != nil {
+	if _, err := os.Stat(filepath.Join(dir, b.Domain+".llp")); err != nil {
 		return nil, nil, err
 	}
-	src := string(srcb)
+	var src string // the domain's rules: every .llp of its folder, and the lifted bases beside it
+	for _, g := range []string{filepath.Join(dir, "*.llp"), filepath.Join(dir, "..", "*_domain.llp")} {
+		fs, _ := filepath.Glob(g)
+		for _, f := range fs {
+			if raw, err := os.ReadFile(f); err == nil {
+				src += string(raw) + "\n"
+			}
+		}
+	}
 	preds := map[string]bool{}
 	for _, m := range regexp.MustCompile(`(?m)^pred (\w+)`).FindAllStringSubmatch(src, -1) {
 		preds[m[1]] = true
@@ -280,8 +310,8 @@ func ReadBridge(v *Vocab, dir string) (*Bridge, []string, error) {
 			why = append(why, fmt.Sprintf("it speaks %s '%s', this Nina has '%s'", k, got, v.Speaks[k]))
 		}
 	}
-	if len(b.Offers) == 0 && len(b.Asks) == 0 {
-		why = append(why, "it offers nothing and asks nothing: a bridge must do one or the other")
+	if len(b.Offers) == 0 && len(b.Asks) == 0 && b.Kind != "reads" && b.Kind != "replays" {
+		why = append(why, "it offers nothing and asks nothing, and does not say it only reads or replays")
 	}
 	known := func(kind, act, class string) bool {
 		if !has(v.Acts, act) {
@@ -319,7 +349,7 @@ func ReadBridge(v *Vocab, dir string) (*Bridge, []string, error) {
 		}
 	}
 	for _, rule := range sortedKeysS(b.Reasons) {
-		if !regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(rule) + ` \[\w+\] :.*-o.*refused\(`).MatchString(src) {
+		if !regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(rule) + ` \[\w+\] :.*-o.*(refused\(|\bno\b)`).MatchString(src) {
 			why = append(why, fmt.Sprintf("reasons: '%s' is not a refusing rule of the domain", rule))
 		}
 		if !has(Reasons, b.Reasons[rule]) {

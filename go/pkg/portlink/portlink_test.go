@@ -265,3 +265,39 @@ func TestABridgeIsRefusedWithItsReason(t *testing.T) {
 		}
 	}
 }
+
+// Today's domains, lifted: each package's bridge (nina-live design/ontology/llp/lift) is accepted against the lifted
+// vocabulary and the package's own intents and rules. PORTLINK_LIFT names the lift folder, PORTLINK_DEVICES a
+// checkout of nina-narratives devices/ (with the plugins' packages linked in); skipped without them.
+func TestTodaysDomainsLifted(t *testing.T) {
+	lift, dev := os.Getenv("PORTLINK_LIFT"), os.Getenv("PORTLINK_DEVICES")
+	if lift == "" || dev == "" {
+		t.Skip("PORTLINK_LIFT and PORTLINK_DEVICES are not set")
+	}
+	v, err := ReadVocab(filepath.Join(lift, "persona"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	if out, err := exec.Command("cp", "-rL", dev, filepath.Join(tmp, "devices")).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	offers := 0
+	for _, p := range []string{"lights", "air", "media", "comfort", "scenes", "timers", "agenda", "music", "habits", "glow", "temperament", "escalate"} {
+		dir := filepath.Join(tmp, "devices", p)
+		raw, err := os.ReadFile(filepath.Join(lift, "bridges", p, "ontology.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(dir, "ontology.yaml"), raw, 0o644)
+		b, why, err := ReadBridge(v, dir)
+		if err != nil || len(why) > 0 {
+			t.Errorf("%s: %v %v", p, err, why)
+			continue
+		}
+		offers += len(b.Offers)
+	}
+	if offers != 41 {
+		t.Errorf("offers: %d, want 41", offers)
+	}
+}

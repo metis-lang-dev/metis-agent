@@ -153,11 +153,15 @@ func (l *Link) carry(act, class string, f Frame, cause string) (Outcome, error) 
 	var intent string
 	n := 0
 	for _, name := range pluginNames(l.Plugins) {
+		// the most particular offer that fits the frame: a condition beats the default
+		best := -1
 		for _, o := range l.Plugins[name].Bridge.Offers {
-			if o.Act == act && o.Class == class {
-				who, intent = l.Plugins[name], o.Intent
-				n++
+			if o.Act == act && l.V.within(class, o.Class) && o.fits(f) && len(o.Where) > best {
+				best, who, intent = len(o.Where), l.Plugins[name], o.Intent
 			}
+		}
+		if best >= 0 {
+			n++
 		}
 	}
 	switch {
