@@ -281,35 +281,62 @@ func scanDir(root string) (map[string]Manifest, error) {
 	if _, err := os.Stat(base); err != nil {
 		return out, nil
 	}
-	// a domains that is a link (nina-live's catalog/domains → nina-narratives' devices): its target is
-	// walked (WalkDir does not follow a link, not even its root); the manifests keep the paths under root
+	// a domains that is a link (nina-live's catalog/domains → nina-narratives' devices), and packages there that are
+	// links into a plugin's repository (devices/lights → nina-ha-plugin/domains/lights): every link to a folder is
+	// followed, each real folder walked once, so a link back up never loops; the manifests keep the paths under root
 	real, err := filepath.EvalSymlinks(base)
 	if err != nil {
 		return nil, err
 	}
-	err = filepath.WalkDir(real, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "__pycache__") {
-			return filepath.SkipDir
-		}
-		if d.IsDir() || d.Name() != "domain.yaml" {
+	seen := map[string]bool{}
+	var walk func(dir, shown string) error
+	walk = func(dir, shown string) error {
+		if seen[dir] {
 			return nil
 		}
-		if rel, e := filepath.Rel(real, p); e == nil {
-			p = filepath.Join(base, rel)
-		}
-		m, err := CheckManifest(p)
+		seen[dir] = true
+		es, err := os.ReadDir(dir)
 		if err != nil {
 			return err
 		}
-		if prev, dup := out[m.Name]; dup {
-			return fmt.Errorf("domain %q twice: %s and %s", m.Name, prev.Dir, m.Dir)
+		for _, e := range es {
+			if e.Name() == ".git" || e.Name() == "__pycache__" {
+				continue
+			}
+			p, at := filepath.Join(dir, e.Name()), filepath.Join(shown, e.Name())
+			isDir := e.IsDir()
+			if e.Type()&fs.ModeSymlink != 0 {
+				t, err := filepath.EvalSymlinks(p)
+				if err != nil {
+					continue // a broken link: nothing there, as before
+				}
+				fi, err := os.Stat(t)
+				if err != nil {
+					continue
+				}
+				p, isDir = t, fi.IsDir()
+			}
+			if isDir {
+				if err := walk(p, at); err != nil {
+					return err
+				}
+				continue
+			}
+			if e.Name() != "domain.yaml" {
+				continue
+			}
+			m, err := CheckManifest(at)
+			if err != nil {
+				return err
+			}
+			if prev, dup := out[m.Name]; dup {
+				return fmt.Errorf("domain %q twice: %s and %s", m.Name, prev.Dir, m.Dir)
+			}
+			out[m.Name] = m
 		}
-		out[m.Name] = m
 		return nil
-	})
+	}
+	err = walk(real, base)
 	if err != nil {
 		return nil, err
 	}

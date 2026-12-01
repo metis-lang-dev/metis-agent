@@ -271,3 +271,41 @@ func TestListHoldsMetisHomesPackagesAsPysListing(t *testing.T) {
 		t.Fatalf("home as the root: %+v %v", es, err)
 	}
 }
+
+// nina-live's layout: catalog/domains is a link to nina-narratives' devices/, and some packages there are links into
+// a plugin's repository (devices/lights → nina-ha-plugin/domains/lights). Scan finds a linked package too, keeps the
+// paths under the root, and never loops on a link that points back up (devices/loop → devices).
+func TestScanFollowsLinkedPackagesAndNeverLoops(t *testing.T) {
+	top := t.TempDir()
+	devices, plugin := filepath.Join(top, "narratives"), filepath.Join(top, "plugin")
+	writePkg(t, devices, "timers")
+	writePkg(t, plugin, "lights")
+	link := func(target, at string) {
+		t.Helper()
+		if err := os.Symlink(target, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link(filepath.Join(plugin, "domains", "lights"), filepath.Join(devices, "domains", "lights"))
+	link(filepath.Join(devices, "domains"), filepath.Join(devices, "domains", "loop")) // back up: a cycle
+	root := filepath.Join(top, "catalog")
+	os.MkdirAll(root, 0o755)
+	link(filepath.Join(devices, "domains"), filepath.Join(root, "domains"))
+	t.Setenv("METIS_HOME", "")
+	ms, err := Scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 2 || ms["timers"].Dir == "" || ms["lights"].Dir == "" {
+		t.Fatalf("found %v, want timers and the linked lights", ms)
+	}
+	if want := filepath.Join(root, "domains", "lights"); ms["lights"].Dir != want {
+		t.Errorf("lights at %s, want the path under the root %s", ms["lights"].Dir, want)
+	}
+	// control: a package found twice through two different real folders is still refused
+	writePkg(t, filepath.Join(top, "other"), "timers")
+	link(filepath.Join(top, "other", "domains"), filepath.Join(devices, "domains", "extra")) // extra/timers: a second real one
+	if _, err := Scan(root); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("a second timers: %v, want refused as twice", err)
+	}
+}
