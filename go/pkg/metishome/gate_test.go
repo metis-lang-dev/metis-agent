@@ -1,0 +1,189 @@
+package metishome
+
+import (
+	"context"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/metis-lang-dev/metis-agent/go/internal/host"
+	semhome "github.com/metis-lang-dev/metis-worlds/libs/semantic-world/go/home"
+)
+
+type fakeGate struct {
+	mu      sync.Mutex
+	ask     func(Request) (Verdict, error)
+	doneErr error
+	asked   []Request
+	ended   []string
+}
+
+func (g *fakeGate) Ask(q Request) (Verdict, error) {
+	g.mu.Lock()
+	g.asked = append(g.asked, q)
+	g.mu.Unlock()
+	return g.ask(q)
+}
+
+func (g *fakeGate) Done(q Request, v Verdict, o Outcome) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	tok, _ := v.Token.(string)
+	g.ended = append(g.ended, q.ID+" "+tok+" "+o.Status)
+	return g.doneErr
+}
+
+func (g *fakeGate) ends() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.ended...)
+}
+
+// gated: the air package on the semantic world (its units off), with the gate and a device that counts.
+func gated(t *testing.T, g Gate) (*Service, *fakeDevice, func() []string) {
+	t.Helper()
+	t.Setenv("METIS_HOME_HA", "")
+	root := filepath.Join(t.TempDir(), "home") // the packages are links to their plugins' repositories: a real copy
+	if out, err := exec.Command("cp", "-rL", homeWorld(t), root).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	m, err := semhome.LoadMap(host.HomeMapPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := semhome.New(m, semhome.DefaultParams)
+	now := float64(time.Now().Unix())
+	for _, e := range []string{"fan.lab_supply_fan", "fan.lab_extract_fan", "switch.lab_heater", "switch.lab_winter"} {
+		if _, err := w.Apply(semhome.Event{At: now, Kind: "ha_state", HA: &semhome.HAState{EntityID: e, State: "off"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dev := &fakeDevice{}
+	var mu sync.Mutex
+	var said []string
+	s, err := Open(Options{Root: root, Packages: []string{"air"}, Records: "off", Sem: w, Device: dev, Gate: g,
+		OnReasoning: func(r Reasoning) { mu.Lock(); said = append(said, r.Line); mu.Unlock() }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, dev, func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), said...) }
+}
+
+func (f *fakeDevice) count() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.done) }
+
+func on(s *Service, role string, wait time.Duration) Outcome {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if role != "" {
+		ctx = WithRole(ctx, role)
+	}
+	return s.Call(ctx, "home_air", map[string]any{"intent": "ON", "device": "lab ventilation"})
+}
+
+func pass(Request) (Verdict, error) { return Verdict{OK: true, Token: "tok"}, nil }
+
+// Off, and on with a gate that lets it through, the rules do the same; the gate sees who, what, and the end, once.
+func TestAGateThatPassesChangesNothing(t *testing.T) {
+	s, dev, _ := gated(t, nil)
+	stop := beating(s)
+	off := on(s, "owner", 5*time.Second)
+	n := dev.count()
+	stop()
+	if off.Status != "done" || n == 0 {
+		t.Fatalf("CONTROL: off: %+v, %d device commands", off, n)
+	}
+	g := &fakeGate{ask: pass}
+	s, dev, _ = gated(t, g)
+	defer beating(s)()
+	if o := on(s, "owner", 5*time.Second); o != off || dev.count() != n {
+		t.Errorf("on: %+v and %d commands, off: %+v and %d", o, dev.count(), off, n)
+	}
+	q := g.asked[0]
+	if len(g.asked) != 1 || q.Role != "owner" || q.Domain != "air" || q.Verb != "ON" || q.Args["device"] != "lab ventilation" {
+		t.Errorf("the gate was asked %+v", g.asked)
+	}
+	if e := g.ends(); len(e) != 1 || e[0] != q.ID+" tok done" {
+		t.Errorf("the gate was told %q", e)
+	}
+}
+
+// A refusal, a failure and a panic each end the call before any rule or device; only the last two ask the model to clarify.
+func TestAGateThatDoesNotPassSendsNothing(t *testing.T) {
+	for _, c := range []struct {
+		name, status, text string
+		ask                func(Request) (Verdict, error)
+	}{
+		{"refused", "refused", "That is not for a visitor to ask.", func(Request) (Verdict, error) { return Verdict{Text: "That is not for a visitor to ask."}, nil }},
+		{"failed", "error", GateFailed, func(Request) (Verdict, error) { return Verdict{OK: true}, errors.New("the director did not answer") }},
+		{"panicked", "error", GateFailed, func(Request) (Verdict, error) { panic("no director") }},
+	} {
+		g := &fakeGate{ask: c.ask}
+		s, dev, _ := gated(t, g)
+		stop := beating(s)
+		o := on(s, "visitor", 5*time.Second)
+		time.Sleep(300 * time.Millisecond) // a beat or more: nothing may come later either
+		stop()
+		if o.Status != c.status || o.Text != c.text || dev.count() != 0 || len(g.ends()) != 0 {
+			t.Errorf("%s: %+v, %d device commands, told %q", c.name, o, dev.count(), g.ends())
+		}
+		g.ask = pass // and the next one, with the gate well, goes through
+		defer beating(s)()
+		if o := on(s, "owner", 5*time.Second); o.Status != "done" || dev.count() == 0 {
+			t.Errorf("%s, then well again: %+v, %d device commands", c.name, o, dev.count())
+		}
+	}
+}
+
+// A caller that does not say who asks is nobody to the gate.
+func TestACallWithNoRoleIsNobodys(t *testing.T) {
+	g := &fakeGate{ask: func(q Request) (Verdict, error) { return Verdict{OK: q.Role != "", Text: "who asks?"}, nil }}
+	s, dev, _ := gated(t, g)
+	defer beating(s)()
+	if o := on(s, "", 5*time.Second); o.Status != "refused" || g.asked[0].Role != "" || dev.count() != 0 {
+		t.Errorf("%+v, asked %+v, %d device commands", o, g.asked, dev.count())
+	}
+}
+
+// The outcome that comes after Call has answered pending still reaches the gate, once.
+func TestALateOutcomeReachesTheGate(t *testing.T) {
+	g := &fakeGate{ask: pass}
+	s, _, _ := gated(t, g)
+	if o := on(s, "owner", time.Millisecond); o.Status != "pending" { // no beats yet: the rules cannot decide
+		t.Fatalf("CONTROL: %+v, want pending", o)
+	}
+	if e := g.ends(); len(e) != 0 {
+		t.Fatalf("told before the outcome: %q", e)
+	}
+	defer beating(s)()
+	for i := 0; i < 50 && len(g.ends()) == 0; i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if e := g.ends(); len(e) != 1 || !strings.HasSuffix(e[0], " done") {
+		t.Errorf("the gate was told %q", e)
+	}
+}
+
+// When the gate cannot be told, the act stands as it ended, and the failure is told.
+func TestAGateThatCannotBeToldUndoesNothing(t *testing.T) {
+	g := &fakeGate{ask: pass, doneErr: errors.New("the director did not answer")}
+	s, dev, said := gated(t, g)
+	defer beating(s)()
+	if o := on(s, "owner", 5*time.Second); o.Status != "done" || dev.count() == 0 {
+		t.Fatalf("%+v, %d device commands", o, dev.count())
+	}
+	time.Sleep(200 * time.Millisecond)
+	if all := strings.Join(said(), "\n"); !strings.Contains(all, "ended as done, but the part of me that keeps track of it was not told") {
+		t.Errorf("the reasoning: %q", all)
+	}
+}
+
+func TestTheGateAndRouteIntentsAreNotBothOn(t *testing.T) {
+	if _, err := Open(Options{Root: homeWorld(t), Gate: &fakeGate{ask: pass}, RouteIntents: true}); err == nil || !strings.Contains(err.Error(), "two directors") {
+		t.Errorf("both on: %v", err)
+	}
+}

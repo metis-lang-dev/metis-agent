@@ -82,8 +82,11 @@ type Options struct {
 	// RouteIntents: a card's intent enters through the composition's director (ask_<pkg>, when its
 	// instance declares handles(pkg, ask_pkg)) instead of straight into the card (nina-live's redesign)
 	RouteIntents bool
-	OnTick       func(kind string, f map[string]any)
-	OnSurprise   func(domain string, reply map[string]any) // a surprise, for the records (nil: dropped)
+	// Gate: the ontology's director, asked before the rules see a call and told how it ended (gate.go); nil: off, a
+	// call is as it was. Not with RouteIntents: two directors would each take the request.
+	Gate       Gate
+	OnTick     func(kind string, f map[string]any)
+	OnSurprise func(domain string, reply map[string]any) // a surprise, for the records (nil: dropped)
 	// Hosts: the Go hosts of the agent's own packages (by name; each also in Packages), beside the
 	// home's
 	Hosts map[string]HostSpec
@@ -96,6 +99,7 @@ type Service struct {
 	proc    *dagent.Process
 	srv     dagent.Server
 	pending map[string]chan Outcome
+	passed  map[string]passed // the calls the gate let through, until it is told how they ended
 	nid     int
 	tools   []Tool
 	hashes  map[string]string
@@ -119,8 +123,11 @@ func Open(o Options) (*Service, error) {
 	if o.Session == "" {
 		o.Session = time.Now().Format("20060102-150405")
 	}
+	if o.Gate != nil && o.RouteIntents {
+		return nil, fmt.Errorf("the gate and RouteIntents are both on: two directors would each take a request")
+	}
 	register(o.Hosts)
-	s := &Service{o: o, pending: map[string]chan Outcome{}}
+	s := &Service{o: o, pending: map[string]chan Outcome{}, passed: map[string]passed{}}
 	s.proc = &dagent.Process{Root: o.Root, Metisc: o.Metisc, Names: o.Packages, Records: o.Records, Session: o.Session}
 	if o.Sem != nil {
 		sh := s.proc.Shared()
@@ -245,6 +252,11 @@ func (s *Service) Call(ctx context.Context, tool string, args map[string]any) Ou
 	s.mu.Lock()
 	s.nid++
 	id := fmt.Sprintf("t%d", s.nid)
+	role, _ := ctx.Value(roleKey{}).(string)
+	if o := s.ask(Request{ID: id, Role: role, Domain: d, Verb: verb, Args: a}); o != nil {
+		s.mu.Unlock()
+		return *o
+	}
 	s.pending[id] = out
 	if s.tick != nil {
 		for _, r := range s.tick.Intent(d, id, verb, a) {
@@ -454,11 +466,15 @@ func (s *Service) reply(r map[string]any) {
 		}
 		switch {
 		case kind == "error":
-			ch <- Outcome{"error", fmt.Sprint(r["error"])}
+			o := Outcome{"error", fmt.Sprint(r["error"])}
+			ch <- o
 			delete(s.pending, id)
+			s.ended(id, o)
 		case kind == "result" && final[status]:
-			ch <- Outcome{status, text}
+			o := Outcome{status, text}
+			ch <- o
 			delete(s.pending, id)
+			s.ended(id, o)
 		}
 	}
 }
