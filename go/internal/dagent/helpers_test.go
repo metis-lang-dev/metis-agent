@@ -110,6 +110,7 @@ func sameJSON(t *testing.T, what string, want json.RawMessage, got any) {
 	if err := json.Unmarshal(want, &w); err != nil {
 		t.Fatal(err)
 	}
+	w = withRun(w)
 	g := asJSON(t, got)
 	if w == nil && g != nil {
 		if a, ok := g.([]any); ok && len(a) == 0 {
@@ -207,4 +208,31 @@ func TestTheLikelihoodRule(t *testing.T) {
 			t.Fatalf("a non-likelihood %v vs %v compares exactly", c.w, c.g)
 		}
 	}
+}
+
+// TestRun is every shell's run id in these tests (whycone_test.go's TestMain injects it).
+const TestRun = "run-under-test"
+
+// withRun is py's expected value with the one field Go adds: every ref that names a row (it has a seq) names its
+// shell's run too (whycone.go). The comparison stays exact: the field must be there, with that value.
+func withRun(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			x[k] = withRun(e)
+		}
+		if r, ok := x["ref"].(map[string]any); ok {
+			if _, seq := r["seq"]; seq {
+				if _, has := r["run"]; !has {
+					r["run"] = TestRun
+				}
+			}
+		}
+		return x
+	case []any:
+		for i, e := range x {
+			x[i] = withRun(e)
+		}
+	}
+	return v
 }

@@ -42,6 +42,11 @@ type Shell struct {
 	// makes no edit no fired event explains
 	BaseStage  string
 	BaseCounts map[string]int
+	// the why-cone (whycone.go): this run's id (in the replies' ref, nothing else reads it), the index of each
+	// atom's possible makers, and the beat a row fires in (the agent's; nil: 0)
+	Run    string
+	Why    *WhyIndex
+	BeatOf func() int
 }
 
 // NewShell attaches a host to a loaded bundle; counts is the start in py's
@@ -54,6 +59,7 @@ func NewShell(p *rt.Program, plugin rt.Host, spec string, counts Counts) (*Shell
 	}
 	s.Stage = st
 	s.BaseStage, s.BaseCounts = st, counts.copy().Map()
+	s.Run, s.Why = NewRunID(), newWhyIndex(s.BaseCounts)
 	return s, s.check()
 }
 
@@ -167,8 +173,7 @@ func (s *Shell) Sample() (string, bool, error) {
 	if err := s.syncStage(); err != nil {
 		return "", false, err
 	}
-	s.Fired = append(s.Fired, ev.Name)
-	s.Rows = append(s.Rows, FiredRow{ev.Kind, stage, ev})
+	s.addRow(FiredRow{ev.Kind, stage, ev})
 	if s.Plugin != nil {
 		s.Plugin.OnEvent(ev.Name, ev.Args)
 	}
@@ -213,9 +218,22 @@ func (s *Shell) Tick(quietRows bool) (string, bool, error) {
 	if err := s.syncStage(); err != nil {
 		return "", false, err
 	}
-	s.Fired = append(s.Fired, ev.Name)
-	s.Rows = append(s.Rows, FiredRow{"exo", stage, ev})
+	s.addRow(FiredRow{"exo", stage, ev})
 	return ev.Name, true, s.check()
+}
+
+// addRow is the one place a row is added (Sample, Tick, Adopt): the fired names, the rows, and the why-cone's index,
+// which never fails the caller.
+func (s *Shell) addRow(r FiredRow) {
+	s.Fired = append(s.Fired, r.Ev.Name)
+	s.Rows = append(s.Rows, r)
+	if s.Why != nil {
+		beat := 0
+		if s.BeatOf != nil {
+			beat = s.BeatOf()
+		}
+		s.Why.add(len(s.Rows), beat, r, s.Counts.N)
+	}
 }
 
 // parseDo is py's parse_do_line: "+atom [n]" / "-atom [n]".
@@ -292,8 +310,7 @@ func (s *Shell) Adopt(by string, diff map[string]int) (string, error) {
 	if err := s.syncStage(); err != nil {
 		return "", err
 	}
-	s.Fired = append(s.Fired, ev.Name)
-	s.Rows = append(s.Rows, FiredRow{"exo", stage, ev})
+	s.addRow(FiredRow{"exo", stage, ev})
 	return ev.Name, s.check()
 }
 

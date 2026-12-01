@@ -43,6 +43,7 @@ type Replier struct {
 	Mirror       []string // the atoms the mirror line counts (#query)
 	Blocking     map[string]bool
 	Display      func(string) string
+	Run          string // the shell's run id, for the replies' ref
 
 	pendingOrder []string // command atoms in first-submission order (py dict order)
 	pending      map[string][]pend
@@ -142,7 +143,7 @@ func (r *Replier) Fired(ev Ev, seq, beat int, counts Counts, text string) []Repl
 	if said == "" {
 		said = doc
 	}
-	rf := ref(seq, beat, ev.Name)
+	rf := ref(seq, beat, ev.Name, r.Run)
 	var cmd *pend
 	for _, kv := range ev.Consume {
 		pred, _ := atomArgs(kv.K)

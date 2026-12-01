@@ -303,6 +303,10 @@ func NewAgent(d Domain, seed uint64, caseName string) (*Agent, error) {
 		}
 		a.foreign = distinctive(lines, 3)
 	}
+	a.Replier.Run, a.Sh.BeatOf = a.Sh.Run, a.BeatNo // the why-cone: the run in each ref, the beat of each row
+	a.Sh.Why.OnOff = func(why string) {
+		fmt.Fprintf(os.Stderr, "%s: the why-cone index is off for this run: %s\n", a.Name, why)
+	}
 	a.Consult = &TemplateConsult{Sh: a.Sh, W: a.W, R: a.R, Tables: d.Tables, HandleNames: a.handles}
 	a.Sink = &Sink{Domain: d.Name, Key: p.Key}
 	if err := a.syncWorld(); err != nil {
@@ -459,7 +463,7 @@ func (a *Agent) ref(withSeq bool, event string) Ordered {
 	if !withSeq {
 		return Ordered{}.With("beat", a.BeatNo())
 	}
-	return ref(len(a.Sh.Fired), a.BeatNo(), event)
+	return ref(len(a.Sh.Fired), a.BeatNo(), event, a.Sh.Run)
 }
 
 func (a *Agent) reply(kind string, f F) Reply { return NewReply(a.Name, kind, f) }

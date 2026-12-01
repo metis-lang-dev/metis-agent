@@ -117,11 +117,15 @@ func (r Reply) MarshalJSON() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// ref is the replies' {seq, beat, event} (event left out when "").
-func ref(seq, beat int, event string) Ordered {
+// ref is the replies' {seq, beat, event, run} (event left out when ""; run, the shell's run id, when set: seq is a
+// row number in that run only, so a reference to a row names its run).
+func ref(seq, beat int, event string, run string) Ordered {
 	o := Ordered{}.With("seq", seq).With("beat", beat)
 	if event != "" {
 		o = o.With("event", event)
+	}
+	if run != "" {
+		o = o.With("run", run)
 	}
 	return o
 }

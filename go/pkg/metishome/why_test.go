@@ -1,0 +1,203 @@
+package metishome
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	semhome "github.com/metis-lang-dev/metis-worlds/libs/semantic-world/go/home"
+
+	"github.com/metis-lang-dev/metis-agent/go/internal/host"
+)
+
+type whyRef struct {
+	Run   string
+	Seq   int
+	Event string
+}
+
+func refOf(r Reasoning) (whyRef, bool) {
+	ref, _ := r.Reply["ref"].(map[string]any)
+	run, _ := ref["run"].(string)
+	seq, _ := ref["seq"].(float64)
+	ev, _ := ref["event"].(string)
+	return whyRef{run, int(seq), ev}, run != "" && ev != "" && seq > 0
+}
+
+// opened: the simulated home, with every reasoning's ref of the domain kept.
+func opened(t *testing.T, o Options, domain string) (*Service, func() []whyRef) {
+	t.Helper()
+	t.Setenv("METIS_HOME_HA", "")
+	var mu sync.Mutex
+	var refs []whyRef
+	root := filepath.Join(t.TempDir(), "home") // a real copy, as gated() makes it; the composition's image built
+	if out, err := exec.Command("cp", "-rL", homeWorld(t), root).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if o.Composed {
+		mc := os.Getenv("METISC")
+		if mc == "" {
+			t.Skip("METISC is not set: the composition's image cannot be built")
+		}
+		c := exec.Command(mc, "build", ".")
+		c.Dir = filepath.Join(root, "domains")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("metisc build: %v: %s", err, out)
+		}
+	}
+	m, err := semhome.LoadMap(host.HomeMapPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := semhome.New(m, semhome.DefaultParams)
+	now := float64(time.Now().Unix())
+	for _, e := range []string{"fan.lab_supply_fan", "fan.lab_extract_fan", "switch.lab_heater", "switch.lab_winter"} {
+		if _, err := w.Apply(semhome.Event{At: now, Kind: "ha_state", HA: &semhome.HAState{EntityID: e, State: "off"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o.Root, o.Records, o.Sem, o.Device = root, "off", w, &fakeDevice{}
+	o.OnReasoning = func(r Reasoning) {
+		if r.Domain != domain {
+			return
+		}
+		if ref, ok := refOf(r); ok {
+			mu.Lock()
+			refs = append(refs, ref)
+			mu.Unlock()
+		}
+	}
+	s, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, func() []whyRef {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]whyRef(nil), refs...)
+	}
+}
+
+func airOn(t *testing.T, s *Service) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// done where the home has a lab unit, refused where it has none: either is a rule's row with a cone
+	if o := s.Call(ctx, "home_air", map[string]any{"intent": "ON", "device": "lab ventilation"}); o.Status != "done" && o.Status != "refused" {
+		t.Fatalf("the lab ventilation on: %+v", o)
+	}
+}
+
+// TestWhyChecksRunRowAndRule: a reply's ref names its run, row and rule; Why answers that one, and refuses another
+// run, a row not kept and another rule with their reasons. Two services opened within one second have two runs.
+func TestWhyChecksRunRowAndRule(t *testing.T) {
+	s, refs := opened(t, Options{Packages: []string{"air"}}, "air")
+	defer beating(s)()
+	airOn(t, s)
+	rs := refs()
+	if len(rs) == 0 {
+		t.Fatal("no air reasoning with a ref")
+	}
+	r := rs[len(rs)-1]
+	if r.Run != s.WhyRun("air") {
+		t.Fatalf("ref run %q, the shell's %q", r.Run, s.WhyRun("air"))
+	}
+	c := s.Why("air", r.Run, r.Seq, r.Event, WhyStopRule{})
+	if c.Status != "ok" || len(c.Entries) == 0 || c.Entries[len(c.Entries)-1].Row != r.Seq {
+		t.Fatalf("the cone of %+v: %+v", r, c)
+	}
+	for _, x := range []struct {
+		run, rule string
+		row       int
+		want      string
+	}{
+		{"another-run", r.Event, r.Seq, "another run"},
+		{r.Run, r.Event + "_not", r.Seq, "not that rule"},
+		{r.Run, r.Event, r.Seq + 100000, "not kept"},
+	} {
+		if c := s.Why("air", x.run, x.row, x.rule, WhyStopRule{}); c.Status != x.want || len(c.Entries) != 0 {
+			t.Fatalf("%+v: %+v", x, c)
+		}
+	}
+	s2, _ := opened(t, Options{Packages: []string{"air"}}, "air")
+	if s2.WhyRun("air") == s.WhyRun("air") || s2.WhyRun("air") == "" {
+		t.Fatalf("two runs share an id: %q", s.WhyRun("air"))
+	}
+	if c := s2.Why("air", r.Run, r.Seq, r.Event, WhyStopRule{}); c.Status != "another run" {
+		t.Fatalf("the other service answered: %+v", c)
+	}
+}
+
+// TestAReloadedPackageRefusesTheOldReference: a reload makes a new shell, whose rows are numbered from 1 again.
+func TestAReloadedPackageRefusesTheOldReference(t *testing.T) {
+	s, refs := opened(t, Options{Packages: []string{"air"}}, "air")
+	stop := beating(s)
+	airOn(t, s)
+	stop()
+	r := refs()[len(refs())-1]
+	before := s.WhyRun("air")
+	s.Reload([]string{"air"}, "test")
+	if s.WhyRun("air") == before {
+		t.Fatalf("the reload kept the run %q", before)
+	}
+	if c := s.Why("air", r.Run, r.Seq, r.Event, WhyStopRule{}); c.Status != "another run" {
+		t.Fatalf("the old reference: %+v", c)
+	}
+}
+
+// TestDirectorQuestionsLeaveOtherConesAlone: questions to the composed home's director (Tick.Question), answered
+// and put back between beats, change no cone of a row before them.
+func TestDirectorQuestionsLeaveOtherConesAlone(t *testing.T) {
+	s, refs := opened(t, Options{Composed: true}, "air")
+	stop := beating(s)
+	airOn(t, s)
+	stop()
+	rs := refs()
+	if len(rs) == 0 {
+		t.Fatal("no air reasoning")
+	}
+	r := rs[len(rs)-1]
+	before := s.Why("air", r.Run, r.Seq, r.Event, WhyStopRule{})
+	if before.Status != "ok" {
+		t.Fatalf("%+v", before)
+	}
+	asked := 0
+	for _, q := range [][]string{{"asker(owner)", "asked(begin,airing)"}, {"asker(guest)", "asked(end,airing)"}} {
+		if _, err := s.Question(func(string) bool { return true }, func(string) bool { return false }, q...); err == nil {
+			asked++
+		}
+		s.Beat()
+	}
+	after := s.Why("air", r.Run, r.Seq, r.Event, WhyStopRule{})
+	if after.Status != before.Status || len(after.Entries) != len(before.Entries) || len(after.Stops) != len(before.Stops) {
+		t.Fatalf("questions (%d answered) changed the cone:\n before %+v\n after  %+v", asked, before, after)
+	}
+	t.Logf("%d of 2 questions answered; the cone of %s row %d is the same", asked, r.Event, r.Seq)
+}
+
+// TestWhyWhileItBeats: Why and beats at once (run with -race).
+func TestWhyWhileItBeats(t *testing.T) {
+	s, refs := opened(t, Options{Packages: []string{"air"}}, "air")
+	stop := beating(s)
+	defer stop()
+	airOn(t, s)
+	r := refs()[len(refs())-1]
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				if c := s.Why("air", r.Run, r.Seq, r.Event, WhyStopRule{Kind: WhyRepeat}); c.Status != "ok" {
+					t.Errorf("%+v", c)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
