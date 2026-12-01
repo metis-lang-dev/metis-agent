@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/metis-lang-dev/metis-agent/go/pkg/metishome"
+	"github.com/metis-lang-dev/metis-agent/go/pkg/portlink"
 )
 
 // gateRig: the gate on the real director, asked as the service would ask it.
@@ -622,5 +623,140 @@ func TestAGuestTunesTheMoodAndDoesNotSetTheMode(t *testing.T) {
 		if _, o, err := r.Ask(c.role, "scenes", c.verb, Frame{"mood": "calm"}); err != nil || o.Status != c.status || o.Reason != c.reason {
 			t.Errorf("%+v: %+v %v", c, o, err)
 		}
+	}
+}
+
+// kitchenPackage: the kitchen's own image, as an install would have it, in a folder the test may change.
+func kitchenPackage(t *testing.T) Package {
+	t.Helper()
+	src, _, members := images(t)
+	d := t.TempDir()
+	for from, to := range map[string]string{filepath.Dir(members): "image", filepath.Join(src, "plugins", "kitchen"): "dir"} {
+		if err := os.CopyFS(filepath.Join(d, to), os.DirFS(from)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k := Package{Name: "kitchen", Dir: filepath.Join(d, "dir"), Image: filepath.Join(d, "image")}
+	os.Remove(filepath.Join(k.Image, "image.lock")) // not shipped
+	var err error
+	if k.SHA256, err = Digest(k.Image, k.Name); err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestAPluginsOwnImageIsLoadedBesideHers(t *testing.T) {
+	r, _, asked := gateRig(t)
+	delete(r.Plugins, "kitchen") // not here yet
+	p, err := Load(r.T, kitchenPackage(t), "nina_ontology 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.M.Close()
+	p.Readings = func(verb string, _ Frame) []string { return []string{"step_is(work)", "laid_out", "supplies"} }
+	if err := r.Add("kitchen", p); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Add("music", p); err == nil || r.Plugins["music"] == p {
+		t.Errorf("it took her music's place: %v", err)
+	}
+	if o, err := r.Person("guest", "kitchen", "COOK", Frame{"recipe": "soup"}); err != nil || o.Status != "confirmed" || r.going("cooking") != 1 {
+		t.Errorf("cook: %+v %v, going %d", o, err, r.going("cooking"))
+	}
+	if len(*asked) == 0 || !strings.Contains(strings.Join(*asked, " "), "asked(begin,cooking) asker(guest)") {
+		t.Errorf("her director was not asked: %q", *asked)
+	}
+	if o, err := r.Person("service", "kitchen", "STOP", nil); err != nil || o.Status != "declined" || r.going("cooking") != 1 {
+		t.Errorf("CONTROL: a service may not end it: %+v %v, going %d", o, err, r.going("cooking"))
+	}
+}
+
+func TestAPluginsPackageIsRefusedWithItsReason(t *testing.T) {
+	r := newRig(t)
+	edit := func(f, a, b string) {
+		t.Helper()
+		x, err := os.ReadFile(f)
+		if err != nil || !strings.Contains(string(x), a) {
+			t.Fatalf("%s has no %q: %v", f, a, err)
+		}
+		os.WriteFile(f, []byte(strings.Replace(string(x), a, b, 1)), 0o644)
+	}
+	if p, err := Load(r.T, kitchenPackage(t), "nina_ontology 2"); err != nil {
+		t.Fatal("CONTROL: ", err)
+	} else {
+		p.M.Close()
+	}
+	for what, c := range map[string]struct {
+		edit func(k *Package)
+		says string
+	}{
+		"no checksum":             {func(k *Package) { k.SHA256 = "" }, "not the certified"},
+		"changed rules":           {func(k *Package) { edit(filepath.Join(k.Image, "members", "kitchen", "ground.wire"), "E ", "E  ") }, "not the certified"},
+		"a changed sidecar":       {func(k *Package) { edit(filepath.Join(k.Image, "members", "kitchen", "sidecar.json"), "{", "{ ") }, "not the certified"},
+		"changed tools":           {func(k *Package) { edit(filepath.Join(k.Image, "tools.json"), "{", "{ ") }, "not the certified"},
+		"a changed manifest":      {func(k *Package) { edit(filepath.Join(k.Image, "image.json"), "{", "{ ") }, "not the certified"},
+		"no tools":                {func(k *Package) { os.Remove(filepath.Join(k.Image, "tools.json")) }, "its rules"},
+		"a path for a name":       {func(k *Package) { k.Name = "../kitchen" }, "not a domain's name"},
+		"no rules":                {func(k *Package) { os.Remove(filepath.Join(k.Image, "members", "kitchen", "ground.wire")) }, "its rules"},
+		"another ontology":        {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "nina_ontology 2", "nina_ontology 1") }, "it speaks"},
+		"a class of its own":      {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "class: cooking", "class: baking") }, "not one of her classes"},
+		"a command it has not":    {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "cmd: start", "cmd: ignite") }, "no command"},
+		"an own command it lacks": {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "cmd: next", "cmd: skip") }, "no command"},
+		"another domain's bridge": {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "domain: kitchen", "domain: music") }, "it is"},
+	} {
+		k := kitchenPackage(t)
+		c.edit(&k)
+		if p, err := Load(r.T, k, "nina_ontology 2"); err == nil || p != nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// A skill of a domain the composition has not is passed over, and one it has still needs its bridge.
+func TestSkillsOfDomainsSheHasNotArePassedOver(t *testing.T) {
+	r := newRig(t)
+	devices := filepath.Join(t.TempDir(), "devices")
+	if err := os.CopyFS(filepath.Join(devices, "timers"), os.DirFS(filepath.Join(r.src, "devices", "timers"))); err != nil {
+		t.Fatal(err)
+	}
+	b, why, err := ReadSkills(r.T, filepath.Join(r.src, "ontology", "skills.yaml"), devices)
+	if err != nil || len(why) > 0 || len(b) != 1 || b["timers"] == nil {
+		t.Errorf("%v %v %v", b, why, err)
+	}
+	var rules []string
+	for _, e := range r.dir.P.Events {
+		rules = append(rules, e.Name)
+	}
+	if _, err := HomeGate(rules, filepath.Join(r.src, "ontology"), devices, []string{"timers"}); err != nil {
+		t.Errorf("CONTROL: %v", err)
+	}
+	if _, err := HomeGate(rules, filepath.Join(r.src, "ontology"), devices, []string{"timers", "habits"}); err == nil || !strings.Contains(err.Error(), "habits") {
+		t.Errorf("a domain she has, with no bridge: %v", err)
+	}
+}
+
+// A file the checksum does not read is not read by the runtime either, and nothing of the copy is left behind.
+func TestOnlyWhatWasCheckedIsLoaded(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	k := kitchenPackage(t)
+	bad := filepath.Join(k.Image, "members", "kitchen", "tools.json") // the runtime takes this one first
+	if err := os.WriteFile(bad, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := portlink.Open("kitchen", filepath.Dir(bad)); err == nil {
+		m.Close()
+		t.Fatal("CONTROL: the runtime did not read the member's own tools.json")
+	}
+	p, err := Load(r.T, k, "nina_ontology 2")
+	if err != nil {
+		t.Fatal("an unchecked file was loaded: ", err)
+	}
+	defer p.M.Close()
+	if _, _, err := p.M.Beat(); err != nil {
+		t.Errorf("its rules do not run once the copy is gone: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(os.Getenv("TMPDIR"), "nina-plugin-*")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }

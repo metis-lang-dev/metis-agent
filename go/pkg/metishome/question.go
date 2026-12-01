@@ -45,3 +45,12 @@ func (s *Service) directorRules() ([]string, error) {
 	}
 	return out, nil
 }
+
+// Hold runs f with the home held, as a request of its own is: no beat and no other request runs meanwhile. A
+// DirectorGate's Asker may be used only in a beat, in a request, or here (a plugin's request that is not the
+// composition's). f must not call the Service, and must not wait for anything.
+func (s *Service) Hold(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f()
+}

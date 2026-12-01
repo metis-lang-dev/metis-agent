@@ -342,6 +342,9 @@ func ReadSkills(t *Tables, file, devices string) (map[string]*Bridge, []string, 
 		out[dom] = b
 	}
 	for _, dom := range sorted(doc) {
+		if _, err := os.Stat(filepath.Join(devices, dom)); os.IsNotExist(err) {
+			continue // a skill of a domain this composition has not (the persona alone); HomeGate refuses one it has and cannot read
+		}
 		n := doc[dom]
 		b := &Bridge{Plugin: dom, Domain: dom, Offers: map[string]Offer{}, Own: map[string]Own{}}
 		if n.Kind == yaml.ScalarNode {
