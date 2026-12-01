@@ -2,6 +2,8 @@ package ontolink
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -226,5 +228,29 @@ func TestAnOntologyWithRoutingInItIsRefused(t *testing.T) {
 	r.T.Preds["attention"] = true
 	if _, err := NewGate(r.Link); err == nil {
 		t.Error("accepted")
+	}
+}
+
+// A domain's own bridge takes the place of its entry in skills.yaml, with the same deeds; both at once is an error.
+func TestADomainsOwnBridgeIsReadInPlaceOfItsEntry(t *testing.T) {
+	r := newRig(t)
+	devices, skills := filepath.Join(r.src, "devices"), filepath.Join(t.TempDir(), "skills.yaml")
+	_, err := os.Stat(filepath.Join(devices, "lights", "bridge.yaml"))
+	if err != nil {
+		t.Skip("the checkout's lights have no bridge.yaml yet")
+	}
+	got, why, err := ReadSkills(r.T, filepath.Join(r.src, "ontology", "skills.yaml"), devices)
+	if err != nil || len(why) > 0 {
+		t.Fatalf("%v %v", why, err)
+	}
+	b := got["lights"]
+	if b == nil || b.Offers["ON"].Deed != "begin" || b.Offers["OFF"].Deed != "end" || b.Offers["ON"].Class != "lighting" || len(b.Concepts) != 1 {
+		t.Errorf("the lights: %+v", b)
+	}
+	if err := os.WriteFile(skills, []byte("lights:\n  ON: [begin, lighting]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadSkills(r.T, skills, devices); err == nil || !strings.Contains(err.Error(), "lights has a bridge.yaml") {
+		t.Errorf("told twice: %v", err)
 	}
 }

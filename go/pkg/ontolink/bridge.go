@@ -264,7 +264,9 @@ func ReadBridge(t *Tables, dir, speaks string) (*Bridge, []string, error) {
 }
 
 // ReadSkills reads ontology/skills.yaml: the composition's own skills as deeds on classes. Each becomes a bridge whose
-// plugin is the domain; its host carries the deeds out. devices: the composition's folder, for each domain's verbs.
+// plugin is the domain; its host carries the deeds out. devices: the composition's folder, for each domain's verbs, and
+// for the bridge.yaml of each domain that has one (it is checked as any bridge is). A domain with both is an error:
+// one of them would be wrong.
 func ReadSkills(t *Tables, file, devices string) (map[string]*Bridge, []string, error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
@@ -275,6 +277,25 @@ func ReadSkills(t *Tables, file, devices string) (map[string]*Bridge, []string, 
 		return nil, nil, err
 	}
 	out, why := map[string]*Bridge{}, []string{}
+	own, _ := filepath.Glob(filepath.Join(devices, "*", "bridge.yaml"))
+	for _, f := range own {
+		dir := filepath.Dir(f)
+		dom := filepath.Base(dir)
+		if _, both := doc[dom]; both {
+			return nil, nil, fmt.Errorf("%s has a bridge.yaml and an entry in %s: one of them would be wrong", dom, filepath.Base(file))
+		}
+		b, no, err := ReadBridge(t, dir, "")
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", dom, err)
+		}
+		for _, w := range no {
+			why = append(why, dom+": "+w)
+		}
+		if b.Domain != dom {
+			why = append(why, fmt.Sprintf("%s: its bridge says it is %s", dom, b.Domain))
+		}
+		out[dom] = b
+	}
 	for _, dom := range sorted(doc) {
 		n := doc[dom]
 		b := &Bridge{Plugin: dom, Domain: dom, Offers: map[string]Offer{}, Own: map[string]Own{}}
