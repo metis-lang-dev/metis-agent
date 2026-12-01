@@ -99,7 +99,8 @@ type Service struct {
 	proc    *dagent.Process
 	srv     dagent.Server
 	pending map[string]chan Outcome
-	passed  map[string]passed // the calls the gate let through, until it is told how they ended
+	passed  map[string]passed  // the calls the gate let through, until it is told how they ended
+	expired map[string]Request // those it was told expired: a late outcome is named, not told
 	nid     int
 	tools   []Tool
 	hashes  map[string]string
@@ -127,7 +128,7 @@ func Open(o Options) (*Service, error) {
 		return nil, fmt.Errorf("the gate and RouteIntents are both on: two directors would each take a request")
 	}
 	register(o.Hosts)
-	s := &Service{o: o, pending: map[string]chan Outcome{}, passed: map[string]passed{}}
+	s := &Service{o: o, pending: map[string]chan Outcome{}, passed: map[string]passed{}, expired: map[string]Request{}}
 	s.proc = &dagent.Process{Root: o.Root, Metisc: o.Metisc, Names: o.Packages, Records: o.Records, Session: o.Session}
 	if o.Sem != nil {
 		sh := s.proc.Shared()
@@ -329,6 +330,9 @@ func (s *Service) Settle() bool {
 func (s *Service) Beat() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.o.Gate != nil {
+		s.sweep(time.Now())
+	}
 	if s.tick != nil {
 		s.tick.Step()
 		return

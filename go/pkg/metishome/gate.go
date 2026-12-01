@@ -3,6 +3,8 @@ package metishome
 import (
 	"context"
 	"fmt"
+	"sort"
+	"time"
 )
 
 // The gate is the ontology's part of a call: the persona's director in its own image, beside the packages' rules
@@ -12,7 +14,8 @@ import (
 // time (its outcome can come at a later beat, after Call has answered pending):
 //
 //	Ask   before the rules see the request: who may ask, the director's copy, and the hold
-//	Done  once, with the outcome that ends the request, whenever that comes
+//	Done  once, with the outcome that ends the request, whenever that comes; or with "expired" when none has come
+//	      in GateWait (a package reloaded, an outcome lost): nothing stays open for ever
 //
 // Both are called with the service's lock held, in the order the requests and their outcomes came: they must be
 // short (no model's turn, no network) and must not call the Service.
@@ -47,9 +50,15 @@ func WithRole(ctx context.Context, role string) context.Context {
 }
 
 type passed struct {
-	q Request
-	v Verdict
+	q  Request
+	v  Verdict
+	at time.Time
 }
+
+// GateWait is how long a request the gate let through may go without the outcome that ends it. Then the gate is told
+// it expired: not that it was done, and not that it was not (it may still happen). An outcome that comes later is the
+// caller's and the reasoning's as before; the gate has closed the request, and the row says so ("late").
+var GateWait = 10 * time.Minute
 
 // GateFailed is what the model is told when the gate failed (the user, 2026-12-01: "if the director fails, they fail
 // too with feedback to LLM to clarify").
@@ -79,7 +88,7 @@ func (s *Service) ask(q Request) *Outcome {
 		return &Outcome{"refused", v.Text}
 	}
 	s.gateRow("passed", q, "")
-	s.passed[q.ID] = passed{q, v}
+	s.passed[q.ID] = passed{q, v, time.Now()}
 	return nil
 }
 
@@ -88,6 +97,10 @@ func (s *Service) ask(q Request) *Outcome {
 func (s *Service) ended(id string, o Outcome) {
 	p, ok := s.passed[id]
 	if !ok {
+		if q, was := s.expired[id]; was {
+			delete(s.expired, id)
+			s.gateRow("late", q, o.Status)
+		}
 		return
 	}
 	delete(s.passed, id)
@@ -98,6 +111,25 @@ func (s *Service) ended(id string, o Outcome) {
 		return
 	}
 	s.gateRow("ended", p.q, o.Status)
+}
+
+// sweep closes the requests whose outcome has not come in GateWait, in the order they were made. Under s.mu, at a beat.
+func (s *Service) sweep(now time.Time) {
+	var ids []string
+	for id, p := range s.passed {
+		if now.Sub(p.at) >= GateWait {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return s.passed[ids[i]].at.Before(s.passed[ids[j]].at) })
+	for _, id := range ids {
+		q := s.passed[id].q
+		s.ended(id, Outcome{"expired", "no outcome came"})
+		if len(s.expired) >= 256 { // only to name a late outcome: not a memory
+			s.expired = map[string]Request{}
+		}
+		s.expired[id] = q
+	}
 }
 
 func (s *Service) gateRow(what string, q Request, why string) {

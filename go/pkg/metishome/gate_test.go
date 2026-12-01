@@ -187,3 +187,49 @@ func TestTheGateAndRouteIntentsAreNotBothOn(t *testing.T) {
 		t.Errorf("both on: %v", err)
 	}
 }
+
+// A request whose outcome never comes is closed as expired, once; an outcome that comes after is not told as done.
+func TestARequestWithNoOutcomeExpires(t *testing.T) {
+	was := GateWait
+	GateWait = 50 * time.Millisecond
+	defer func() { GateWait = was }()
+	g := &fakeGate{ask: pass}
+	s, _, _ := gated(t, g)
+	if o := on(s, "owner", time.Millisecond); o.Status != "pending" {
+		t.Fatalf("CONTROL: %+v, want pending", o)
+	}
+	id := g.asked[0].ID
+	s.mu.Lock()
+	s.sweep(time.Now())
+	s.mu.Unlock()
+	if e := g.ends(); len(e) != 0 {
+		t.Fatalf("CONTROL: told before its time: %q", e)
+	}
+	time.Sleep(80 * time.Millisecond)
+	s.mu.Lock()
+	s.sweep(time.Now())
+	s.sweep(time.Now())
+	s.ended(id, Outcome{"done", "late"})
+	left, late := len(s.passed), len(s.expired)
+	s.mu.Unlock()
+	if e := g.ends(); len(e) != 1 || e[0] != id+" tok expired" || left != 0 || late != 0 {
+		t.Errorf("told %q, %d still open, %d waiting for a late outcome", e, left, late)
+	}
+}
+
+// The sweep runs at the beat, with no call made.
+func TestTheBeatClosesWhatHasNoOutcome(t *testing.T) {
+	g := &fakeGate{ask: pass}
+	s, _, _ := gated(t, g)
+	s.mu.Lock()
+	s.passed["t99"] = passed{Request{ID: "t99"}, Verdict{OK: true, Token: "tok"}, time.Now().Add(-2 * GateWait)}
+	s.passed["t98"] = passed{Request{ID: "t98"}, Verdict{OK: true, Token: "tok"}, time.Now()}
+	s.mu.Unlock()
+	s.Beat()
+	s.mu.Lock()
+	_, young := s.passed["t98"]
+	s.mu.Unlock()
+	if e := g.ends(); len(e) != 1 || e[0] != "t99 tok expired" || !young {
+		t.Errorf("told %q, the young one still open: %v", e, young)
+	}
+}
