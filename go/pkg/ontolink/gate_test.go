@@ -639,7 +639,7 @@ func kitchenPackage(t *testing.T) Package {
 	k := Package{Name: "kitchen", Dir: filepath.Join(d, "dir"), Image: filepath.Join(d, "image")}
 	os.Remove(filepath.Join(k.Image, "image.lock")) // not shipped
 	var err error
-	if k.SHA256, err = Digest(k.Image, k.Name); err != nil {
+	if k.SHA256, err = Digest(k); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -690,22 +690,29 @@ func TestAPluginsPackageIsRefusedWithItsReason(t *testing.T) {
 		edit func(k *Package)
 		says string
 	}{
-		"no checksum":             {func(k *Package) { k.SHA256 = "" }, "not the certified"},
-		"changed rules":           {func(k *Package) { edit(filepath.Join(k.Image, "members", "kitchen", "ground.wire"), "E ", "E  ") }, "not the certified"},
-		"a changed sidecar":       {func(k *Package) { edit(filepath.Join(k.Image, "members", "kitchen", "sidecar.json"), "{", "{ ") }, "not the certified"},
-		"changed tools":           {func(k *Package) { edit(filepath.Join(k.Image, "tools.json"), "{", "{ ") }, "not the certified"},
-		"a changed manifest":      {func(k *Package) { edit(filepath.Join(k.Image, "image.json"), "{", "{ ") }, "not the certified"},
-		"no tools":                {func(k *Package) { os.Remove(filepath.Join(k.Image, "tools.json")) }, "its rules"},
-		"a path for a name":       {func(k *Package) { k.Name = "../kitchen" }, "not a domain's name"},
-		"no rules":                {func(k *Package) { os.Remove(filepath.Join(k.Image, "members", "kitchen", "ground.wire")) }, "its rules"},
-		"another ontology":        {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "nina_ontology 2", "nina_ontology 1") }, "it speaks"},
-		"a class of its own":      {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "class: cooking", "class: baking") }, "not one of her classes"},
-		"a command it has not":    {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "cmd: start", "cmd: ignite") }, "no command"},
-		"an own command it lacks": {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "cmd: next", "cmd: skip") }, "no command"},
-		"another domain's bridge": {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "domain: kitchen", "domain: music") }, "it is"},
+		"no checksum":                   {func(k *Package) { k.SHA256 = "" }, "not the certified"},
+		"changed rules":                 {func(k *Package) { edit(filepath.Join(k.Image, "members", "kitchen", "ground.wire"), "E ", "E  ") }, "not the certified"},
+		"a changed sidecar":             {func(k *Package) { edit(filepath.Join(k.Image, "members", "kitchen", "sidecar.json"), "{", "{ ") }, "not the certified"},
+		"a changed bridge, still valid": {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "cmd: pause", "cmd: stop") }, "not the certified"},
+		"changed intents":               {func(k *Package) { edit(filepath.Join(k.Dir, "intent.yaml"), "start cooking", "stop cooking") }, "not the certified"},
+		"changed tools":                 {func(k *Package) { edit(filepath.Join(k.Image, "tools.json"), "{", "{ ") }, "not the certified"},
+		"a changed manifest":            {func(k *Package) { edit(filepath.Join(k.Image, "image.json"), "{", "{ ") }, "not the certified"},
+		"no tools":                      {func(k *Package) { os.Remove(filepath.Join(k.Image, "tools.json")) }, "its files"},
+		"a path for a name":             {func(k *Package) { k.Name = "../kitchen" }, "not a domain's name"},
+		"no rules":                      {func(k *Package) { os.Remove(filepath.Join(k.Image, "members", "kitchen", "ground.wire")) }, "its files"},
+		"another ontology":              {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "nina_ontology 2", "nina_ontology 1") }, "it speaks"},
+		"a class of its own":            {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "class: cooking", "class: baking") }, "not one of her classes"},
+		"a command it has not":          {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "cmd: start", "cmd: ignite") }, "no command"},
+		"an own command it lacks":       {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "cmd: next", "cmd: skip") }, "no command"},
+		"another domain's bridge":       {func(k *Package) { edit(filepath.Join(k.Dir, "bridge.yaml"), "domain: kitchen", "domain: music") }, "it is"},
 	} {
 		k := kitchenPackage(t)
 		c.edit(&k)
+		if c.says != "not the certified" && k.SHA256 != "" { // refused though certified as it is: for what it says
+			if d, err := Digest(k); err == nil {
+				k.SHA256 = d
+			}
+		}
 		if p, err := Load(r.T, k, "nina_ontology 2"); err == nil || p != nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v", what, err)
 		}
