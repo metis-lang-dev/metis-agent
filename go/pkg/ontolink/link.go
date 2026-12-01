@@ -228,10 +228,7 @@ func person(role string) bool { return role == "owner" || role == "member" || ro
 
 // question puts one question to the director with the world's readings for its place.
 func (l *Link) question(f Frame, cause string, atoms ...string) ([]string, error) {
-	if l.Beats == nil {
-		l.Beats = map[string]int{}
-	}
-	l.Beats["director"]++
+	l.beat("director")
 	in := append([]string{}, atoms...)
 	if l.World != nil {
 		in = append(in, l.World(f)...)
@@ -438,15 +435,38 @@ func (l *Link) done(t Ticket, o Outcome) error {
 	}
 	delete(l.tickets, tk.ID)
 	if tk.began != "" {
-		delete(l.procs, tk.began)
-		if tk.prev != "" {
-			l.current[tk.Plugin] = tk.prev
-		} else {
-			delete(l.current, tk.Plugin)
-		}
+		l.unbegin(tk)
 		l.log("link", "link", "procedure "+tk.began+" did not begin", cause)
 	}
 	return nil
+}
+
+// unbegin takes back a procedure that did not begin. The plugin's current one changes only if this was it: then it is
+// the one before it, if that is still open. A begin after this one now follows the one before it: else its own failure
+// would bring back one that never began, or lose one that is open.
+func (l *Link) unbegin(tk *ticket) {
+	delete(l.procs, tk.began)
+	for _, x := range l.tickets {
+		if x.prev == tk.began {
+			x.prev = tk.prev
+		}
+	}
+	if l.current[tk.Plugin] != tk.began {
+		return
+	}
+	if _, open := l.procs[tk.prev]; open {
+		l.current[tk.Plugin] = tk.prev
+	} else {
+		delete(l.current, tk.Plugin)
+	}
+}
+
+// beat counts a beat of the director's or a plugin's.
+func (l *Link) beat(of string) {
+	if l.Beats == nil {
+		l.Beats = map[string]int{}
+	}
+	l.Beats[of]++
 }
 
 // Confirmed: a reading showed that a sent act happened.
@@ -691,7 +711,7 @@ func (l *Link) run(p *Plugin, cmd, verb string, f Frame, cause string) (o Outcom
 	if p.Readings != nil {
 		in = append(in, p.Readings(verb, f)...)
 	}
-	l.Beats[name]++
+	l.beat(name)
 	l.log("link", name, verb, cause)
 	before, err := p.M.Counts()
 	if err != nil {

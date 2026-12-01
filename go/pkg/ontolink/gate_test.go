@@ -767,3 +767,78 @@ func TestOnlyWhatWasCheckedIsLoaded(t *testing.T) {
 		t.Errorf("left behind: %v", left)
 	}
 }
+
+// NEXT asks the director nothing: as the link's first request it found no map to count its beat in, and panicked
+// (claudia's review, 2026-12-01).
+func TestAPluginsOwnVerbCanComeFirst(t *testing.T) {
+	r := newRig(t)
+	r.Beats = nil
+	o, err := r.Person("owner", "kitchen", "NEXT", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Status == "" || r.Beats["kitchen"] != 1 || r.Beats["director"] != 0 {
+		t.Errorf("%+v, beats %v", o, r.Beats)
+	}
+}
+
+// Begins that fail in any order leave the last procedure still open as the plugin's, and bring back none that did not
+// begin (claudia's review: the second one open, the first failed, and none was).
+func TestBeginsThatFailInAnyOrder(t *testing.T) {
+	for _, c := range []struct {
+		what  string
+		first bool  // one is open and confirmed before them
+		fails []int // which of the two begins fail, in this order
+		want  int   // whose procedure is the plugin's then: -1 none, 0 the first one, 1 and 2 the begins
+	}{
+		{"the first", false, []int{1}, 2},
+		{"the second", false, []int{2}, 1},
+		{"the first, then the second", false, []int{1, 2}, -1},
+		{"the second, then the first", false, []int{2, 1}, -1},
+		{"over one open: the first", true, []int{1}, 2},
+		{"over one open: the second", true, []int{2}, 1},
+		{"over one open: the first, then the second", true, []int{1, 2}, 0},
+		{"over one open: the second, then the first", true, []int{2, 1}, 0},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			r := newRig(t)
+			ask := func() (Ticket, string) {
+				t.Helper()
+				k, o, err := r.Ask("owner", "kitchen", "COOK", Frame{"recipe": "soup"})
+				if err != nil || o.Status != "admitted" || r.tickets[k.ID] == nil || r.tickets[k.ID].began == "" {
+					t.Fatalf("begin: %+v %v", o, err)
+				}
+				return k, r.tickets[k.ID].began
+			}
+			var k [3]Ticket
+			var p [3]string
+			if c.first {
+				k[0], p[0] = ask()
+				if err := r.Done(k[0], Outcome{Status: "confirmed"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			k[1], p[1] = ask()
+			k[2], p[2] = ask()
+			failed := map[string]bool{}
+			for _, i := range c.fails {
+				if err := r.Done(k[i], Outcome{Status: "failed"}); err != nil {
+					t.Fatal(err)
+				}
+				failed[p[i]] = true
+			}
+			want := ""
+			if c.want >= 0 {
+				want = p[c.want]
+			}
+			if got := r.current["kitchen"]; got != want {
+				t.Errorf("the plugin's procedure is %q, want %q (they were %q)", got, want, p)
+			}
+			for id := range r.procs {
+				if failed[id] {
+					t.Errorf("%s is open, and it did not begin", id)
+				}
+			}
+		})
+	}
+}
