@@ -325,19 +325,37 @@ func minutesOf(v any) (string, bool) {
 	return n.String(), err == nil && i <= 1440
 }
 
-// itemOf: one line of 1 to 80 characters, not only spaces, with nothing that hides or turns around what is written.
+// itemOf: one line of 1 to 80 characters, in any language, that says only what a person can see of it. A model reads
+// characters a person does not see, so a server could hide words for it in an item (tag characters, runs of selectors
+// or joiners: claudia's review). This makes that hard, not impossible. The two joiners stay, for words (Persian,
+// Hindi) and emoji need them, and so does one variation selector after what it changes.
 func itemOf(v any) (string, bool) {
 	s, ok := v.(string)
-	if !ok || s == "" || utf8.RuneCountInString(s) > 80 || strings.TrimSpace(s) == "" {
+	if !ok || utf8.RuneCountInString(s) > 80 {
 		return "", false
 	}
+	seen := false // something a person can see
+	var last rune // the character before, when it is a joiner or a selector
 	for _, r := range s {
+		joiner, selector := r == zwnj || r == zwj, unicode.Is(unicode.Variation_Selector, r)
 		switch {
 		case unicode.IsControl(r), r == 0x2028, r == 0x2029, // controls, line and paragraph separators
-			r == 0x061C, r == 0x200E, r == 0x200F, r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069, // directions
-			r == utf8.RuneError: // also what the decoder makes of a lone surrogate ("\ud800")
+			r == utf8.RuneError,                  // also what the decoder makes of a lone surrogate ("\ud800")
+			!joiner && unicode.Is(unicode.Cf, r), // directions, tags, zero-width spaces
+			!joiner && unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r):
 			return "", false
+		case selector && last != 0, joiner && (last == zwnj || last == zwj):
+			return "", false // a selector may be followed by a joiner, and nothing else by either: no run carries text
 		}
+		if last = 0; joiner || selector {
+			last = r
+		}
+		seen = seen || r != brailleBlank && unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S)
 	}
-	return s, true
+	return s, seen
 }
+
+const (
+	zwnj, zwj    = 0x200C, 0x200D
+	brailleBlank = 0x2800 // a symbol, and nothing to see
+)

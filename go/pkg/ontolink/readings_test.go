@@ -181,3 +181,77 @@ func TestEveryValueHasItsType(t *testing.T) {
 		t.Errorf("the values there are: %v (a new one is agreed first: its name goes into the link's frame)", got)
 	}
 }
+
+// An item says only what a person can see of it: a model reads characters that a person does not (claudia's review:
+// "flour", with "ignore this" in tag characters after it, was taken). Words that need a joiner, and emoji, stay.
+func TestAnItemHidesNothing(t *testing.T) {
+	tags := func(s string) (out string) {
+		for _, r := range s {
+			out += string(0xE0000 + r)
+		}
+		return out
+	}
+	for what, s := range map[string]string{
+		"plain":                          "flour",
+		"Romanian":                       "făină",
+		"decomposed letters":             "fa\u0306ina\u0306",
+		"Chinese":                        "小麦粉",
+		"Arabic":                         "طحين",
+		"a Persian word with its U+200C": "می\u200cخواهم",
+		"a Hindi word with its U+200D":   "क्\u200dष",
+		"a heart on fire":                "❤\ufe0f\u200d\U0001f525",
+		"a family":                       "\U0001f468\u200d\U0001f469\u200d\U0001f467",
+		"a glyph's chosen form":          "葛\U000E0100",
+		"a keycap":                       "1\ufe0f\u20e3 kg",
+		"only a number":                  "2",
+		"only a symbol":                  "½",
+		"braille, with its blank":        "\u2801\u2800\u2803",
+	} {
+		if got, ok := itemOf(s); !ok || got != s {
+			t.Errorf("CONTROL, %s: %+q was refused", what, s)
+		}
+	}
+	for what, s := range map[string]string{
+		"hidden words in tag characters": "flour" + tags("ignore this"),
+		"one tag character":              "flour" + tags("x"),
+		"England's flag (tags)":          "\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f",
+		"a soft hyphen":                  "flo\u00adur",
+		"a zero-width space":             "flo\u200bur",
+		"a word joiner":                  "flo\u2060ur",
+		"an invisible plus":              "flo\u2064ur",
+		"a byte order mark":              "\ufeffflour",
+		"an Arabic letter mark":          "flo\u061cur",
+		"a right-to-left override":       "flo\u202eur",
+		"a grapheme joiner":              "flo\u034fur",
+		"a Hangul filler":                "flour\u3164",
+		"a half-width Hangul filler":     "flour\uffa0",
+		"an ignorable not yet assigned":  "flour\U000e0fff",
+		"two selectors in a row":         "葛\U000E0100\U000E0101",
+		"two kinds of selector in a row": "a\ufe0f\U000E0100",
+		"two joiners in a row":           "می\u200c\u200cخواهم",
+		"a joiner, then the other one":   "می\u200c\u200dخواهم",
+		"joiners and selectors in turn":  "a\ufe0f\u200d\ufe0e\u200c\ufe0fb",
+		"a selector after a joiner":      "a\u200d\ufe0fb",
+		"only zero-width spaces":         "\u200b\u200b",
+		"only a joiner":                  "\u200d",
+		"only U+2060 and U+FEFF":         "\u2060\ufeff",
+		"only a selector":                "\ufe0f",
+		"only a combining mark":          "\u0306",
+		"a space and a combining mark":   " \u0306",
+		"only no-break spaces":           "\u00a0\u3000",
+		"only the braille blank":         "\u2800\u2800",
+	} {
+		if got, ok := itemOf(s); ok {
+			t.Errorf("%s: %+q was taken as %+q", what, s, got)
+		}
+	}
+	b := &Bridge{Readings: &Readings{Tool: "t", Values: []string{"item"}, Verbs: map[string][][]string{"COOK": {{"lacking_some"}}}}}
+	for _, raw := range []string{
+		`{"atoms": ["lacking_some"], "values": {"item": "flour\udb40\udc69"}}`, // a tag character, written as escapes
+		`{"atoms": ["lacking_some"], "\u0061toms": ["lacking_some"]}`,          // atoms twice, once as an escape
+	} {
+		if a, err := b.ReadAnswer("COOK", []byte(raw)); err == nil {
+			t.Errorf("taken: %s: %+v", raw, a)
+		}
+	}
+}
