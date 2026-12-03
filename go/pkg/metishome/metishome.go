@@ -90,6 +90,7 @@ type Options struct {
 	// each of its ground rules ("admit[D=begin,K=music,R=owner]"), read from the running program and not from a copy.
 	// Its error is Open's: a home asked to have its gate never runs without it. Not with Gate.
 	GateOf     func(rules []string) (DirectorGate, error)
+	Choices    *ChoiceHooks // optional asynchronous choice binding for the composition
 	OnTick     func(kind string, f map[string]any)
 	OnSurprise func(domain string, reply map[string]any) // a surprise, for the records (nil: dropped)
 	// Hosts: the Go hosts of the agent's own packages (by name; each also in Packages), beside the
@@ -111,6 +112,7 @@ type Service struct {
 	nid     int
 	tools   []Tool
 	hashes  map[string]string
+	choice  *choiceBinding
 }
 
 // final are the statuses that end a call, as the replier's and the agents' own (dagent, agent): failed too, a command
@@ -156,6 +158,11 @@ func Open(o Options) (*Service, error) {
 					return nil, fmt.Errorf("the packages' beliefs: %w", err)
 				}
 			}
+		}
+	}
+	if !o.Composed {
+		if _, err := s.choiceSpecs(o.Packages, false); err != nil {
+			return nil, err
 		}
 	}
 	var err error
@@ -229,6 +236,10 @@ func (s *Service) openComposition() error {
 	})
 	s.tick.AllCards = true // Nina serves every package's card: the director's wake/sleep is its bookkeeping
 	s.tick.RouteIntents = s.o.RouteIntents
+	if err := s.bindChoices(c, ds); err != nil {
+		ds.Close()
+		return err
+	}
 	return nil
 }
 
@@ -371,7 +382,9 @@ func (s *Service) Beat() {
 		s.sweep(time.Now())
 	}
 	if s.tick != nil {
+		s.applyChoices()
 		s.tick.Step()
+		s.refreshChoices()
 	} else {
 		s.serve(map[string]any{"clock": "beat"})
 	}
@@ -387,6 +400,10 @@ func (s *Service) Reload(pkgs []string, why string) {
 	defer s.mu.Unlock()
 	sort.Strings(pkgs)
 	for _, d := range pkgs {
+		if s.choice != nil && s.choice.members[d] != nil {
+			s.tell(Reasoning{Domain: d, Kind: "error", Line: d + ": restart the composition to reload a bound choice member"})
+			continue
+		}
 		var outs []any
 		s.srv, outs = s.proc.Reload(s.srv, d)
 		for _, o := range outs {

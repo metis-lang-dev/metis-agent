@@ -291,6 +291,11 @@ func (t *Tick) take(d string, lines []string, refresh bool) bool {
 	return true
 }
 
+// TakeReading applies host input before the next composition beat.
+func (t *Tick) TakeReading(member, atom string) bool {
+	return t.take(member, []string{"+" + atom}, false)
+}
+
 // sift reads one reply of member d: a trace's rows (this tick's, the director's arrivals and its
 // own outs), any other reply for the voice (a hierarchy's result held for the director's beats).
 func (t *Tick) sift(d string, r map[string]any) {

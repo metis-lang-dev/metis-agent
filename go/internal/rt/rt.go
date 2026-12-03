@@ -18,6 +18,14 @@ package rt
 #include <stdlib.h>
 #include <metis_rt.h>
 
+// Older libraries can still serve compositions without an asynchronous binding.
+extern metis_rt_status metis_rt_mask_clauses(metis_rt*, const int*, size_t)
+    __attribute__((weak));
+static int rt_can_mask(void) { return metis_rt_mask_clauses != NULL; }
+static metis_rt_status rt_mask(metis_rt* rt, const int* indices, size_t n) {
+    return metis_rt_mask_clauses(rt, indices, n);
+}
+
 // the Go trampolines (callbacks.go); a handle is a cgo.Handle, passed as an
 // integer so no Go pointer crosses
 extern double goMetisWeight(void* user, char** args, size_t n_args, metis_rt_view* counts);
@@ -313,6 +321,21 @@ func (r *Runtime) Fire(i int) (Event, error) {
 		return Event{}, err
 	}
 	return goEvent(&ev), nil
+}
+
+// CanMaskClauses reports whether the loaded native runtime supports the port.
+func CanMaskClauses() bool { return C.rt_can_mask() != 0 }
+
+// MaskClauses replaces the native mask for this loaded program.
+func (r *Runtime) MaskClauses(indices []int) error {
+	if !CanMaskClauses() {
+		return fmt.Errorf("the loaded libmetis_rt does not support choice masks")
+	}
+	c := make([]C.int, len(indices))
+	for i, index := range indices {
+		c[i] = C.int(index)
+	}
+	return r.check(C.rt_mask(r.p, unsafe.SliceData(c), C.size_t(len(c))))
 }
 
 // Enabled is the firing tier in the normative order (K2).
