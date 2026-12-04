@@ -198,12 +198,12 @@ jobs:
         with:
           repository: metis-lang-dev/metis-worlds
           path: metis-worlds
+          ref: db8efe163964b9c5e13cb591315926847b146641
       - name: Checkout metis-runtime (public sibling; go.mod replaces it by ../../metis-runtime; split out 2026-12-04)
         uses: actions/checkout@v4
         with:
           repository: metis-lang-dev/metis-runtime
           path: metis-runtime
-          ref: db8efe163964b9c5e13cb591315926847b146641
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
