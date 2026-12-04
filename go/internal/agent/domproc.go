@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/metis-lang-dev/metis-agent/go/internal/dagent"
+	"github.com/metis-lang-dev/metis-runtime/pkg/dagent"
 )
 
 // DomainProc is a real domain agent behind the orchestrator (integration

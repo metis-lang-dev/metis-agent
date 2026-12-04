@@ -17,9 +17,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/metis-lang-dev/metis-agent/go/internal/catalog"
-	"github.com/metis-lang-dev/metis-agent/go/internal/dagent"
-	"github.com/metis-lang-dev/metis-agent/go/internal/repltools"
+	"github.com/metis-lang-dev/metis-runtime/pkg/catalog"
+	"github.com/metis-lang-dev/metis-runtime/pkg/dagent"
+	"github.com/metis-lang-dev/metis-runtime/pkg/repltools"
 )
 
 // replAPIFrom renders the REPL API's verbs from the bundle's tools.
