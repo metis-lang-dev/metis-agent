@@ -3,7 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/metis-lang-dev/metis-agent/go/internal/repltools"
+	"github.com/metis-lang-dev/metis-runtime/pkg/repltools"
 	"regexp"
 	"sort"
 	"strings"

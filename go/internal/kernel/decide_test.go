@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/metis-lang-dev/metis-agent/go/internal/repltools"
+	"github.com/metis-lang-dev/metis-runtime/pkg/repltools"
 )
 
 // replTools is the REPL API's data as a bundle carries it (metispy's

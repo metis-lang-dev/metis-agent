@@ -8,7 +8,7 @@ package agent
 
 import (
 	"encoding/json"
-	"github.com/metis-lang-dev/metis-agent/go/internal/dagent"
+	"github.com/metis-lang-dev/metis-runtime/pkg/dagent"
 	"os"
 	"os/exec"
 	"path/filepath"

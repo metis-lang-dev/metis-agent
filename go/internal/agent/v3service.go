@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"github.com/metis-lang-dev/metis-agent/go/internal/repltools"
+	"github.com/metis-lang-dev/metis-runtime/pkg/repltools"
 	"log"
 	"strings"
 	"sync"

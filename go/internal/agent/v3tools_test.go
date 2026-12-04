@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/metis-lang-dev/metis-agent/go/internal/repltools"
+	"github.com/metis-lang-dev/metis-runtime/pkg/repltools"
 )
 
 // The declarations render from the bundle's data: every verb, a domain's

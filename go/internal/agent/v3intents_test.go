@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/metis-lang-dev/metis-agent/go/internal/catalog"
+	"github.com/metis-lang-dev/metis-runtime/pkg/catalog"
 )
 
 const plantG = `intent ::= "\"WATER\"" | "\"CHECK\"" | "\"UNKNOWN\""

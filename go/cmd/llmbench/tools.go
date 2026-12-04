@@ -9,7 +9,7 @@ import (
 	"fmt"
 
 	"github.com/metis-lang-dev/metis-agent/go/internal/kernel"
-	"github.com/metis-lang-dev/metis-agent/go/internal/repltools"
+	"github.com/metis-lang-dev/metis-runtime/pkg/repltools"
 )
 
 var toolsBundle = flag.String("tools-bundle", "../../metis-catalog/domains/dog/build/dog.metis",

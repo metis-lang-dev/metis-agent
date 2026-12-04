@@ -13,7 +13,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/metis-lang-dev/metis-agent/go/internal/repltools"
+	"github.com/metis-lang-dev/metis-runtime/pkg/repltools"
 	"log"
 	"net/http"
 	"os"
@@ -26,7 +26,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/metis-lang-dev/metis-agent/go/internal/agent"
-	"github.com/metis-lang-dev/metis-agent/go/internal/catalog"
+	"github.com/metis-lang-dev/metis-runtime/pkg/catalog"
 	"github.com/metis-lang-dev/metis-agent/go/internal/console"
 	"github.com/metis-lang-dev/metis-agent/go/internal/kernel"
 	"github.com/metis-lang-dev/metis-agent/go/internal/llm"

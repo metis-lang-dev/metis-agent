@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/metis-lang-dev/metis-agent/go/internal/dagent"
+	"github.com/metis-lang-dev/metis-runtime/pkg/dagent"
 )
 
 // The live -loop v3 with real domain agents (integration step 2,
