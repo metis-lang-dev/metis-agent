@@ -281,6 +281,9 @@ func (s *Service) Call(ctx context.Context, tool string, args map[string]any) Ou
 	s.mu.Lock()
 	s.nid++
 	id := fmt.Sprintf("t%d", s.nid)
+	if proposal := ProposalID(ctx); proposal != "" {
+		id = proposal
+	}
 	role, _ := ctx.Value(roleKey{}).(string)
 	q := Request{ID: id, Role: role, Domain: d, Verb: verb, Args: a}
 	o, wait := s.ask(q, out)

@@ -300,6 +300,13 @@ func (a *AgentHost) OnEvent(name string, args []string) {
 			}
 			a.ActedLog = append(a.ActedLog, Acted{a.Beat(), name, q.ID, q.Payload})
 			payload = q.Payload
+			if q.ID != nil && strings.HasPrefix(*q.ID, "proposal-") {
+				payload = make(map[string]any, len(q.Payload)+1)
+				for k, v := range q.Payload {
+					payload[k] = v
+				}
+				payload["_nina_proposal"] = *q.ID
+			}
 			break
 		}
 	}
