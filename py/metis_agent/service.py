@@ -477,8 +477,9 @@ class Live:
     def load_image(cfg):
         """v3.image, loaded (metis.catalog.image): None without one. The config may not name what the image does
         (domains.names, domains.clocks, v3.director: one source); a generated member is found as a package
-        (image.use); a member whose source compiles to another program than the image's refuses the start
-        (load-key-mismatch)."""
+        (image.use). The image is TRUSTED as its link made it (the maintainer, 2026-12-10): its members are not
+        compiled again here to compare their keys with the image's (load-key-mismatch, spec/17 §6), which ground
+        every member a second time at each start (half a scenario's setup); the link's key is the check."""
         img = config_image(cfg)
         if img is None:
             return None
@@ -489,10 +490,6 @@ class Live:
                              % (img.dir.name, ", ".join(both)))
         from metis.catalog import image as I
         I.use(img)
-        bad = I.key_mismatches(img)
-        if bad:
-            raise ValueError("load-key-mismatch: " + "; ".join("%s: the image linked %s, its source here is %s"
-                                                               % (m, (w or "?")[:12], (k or "?")[:12]) for m, w, k in bad))
         log.info("[v3] image %s v-%s: %s", img.name, img.hash, ", ".join(img.names))
         return img
 

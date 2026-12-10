@@ -369,17 +369,19 @@ def test_a_config_names_the_image_or_the_members_not_both(tmp_path):
         S.Live(cfg, FakeLLM())
 
 
-def test_a_member_that_is_not_the_program_the_image_linked_refuses_the_start(tmp_path, monkeypatch):
-    """load-key-mismatch: cook_a's source changed after the image was linked: the program built here is not the
-    image's."""
+def test_the_image_is_trusted_its_members_not_compiled_again_to_compare(tmp_path, monkeypatch):
+    """The image is trusted as its link made it (the maintainer, 2026-12-10): the start does not ground each member a
+    second time to compare its key with the image's (load-key-mismatch, spec/17 §6 before). Control: the kitchen
+    runs and its conditions hold, with the comparison made unusable."""
     from metis.catalog import image as I
+
+    def compared(*a, **k):
+        raise AssertionError("the start compared the members' keys")
+    monkeypatch.setattr(I, "key_mismatches", compared)
     d = kitchen_copy(tmp_path, monkeypatch)
-    img = I.image(d)
-    p = d / "cook_a" / "cook_a.llp"
-    p.write_text(p.read_text().replace("self(cook_a).", "self(cook_b)."))
-    monkeypatch.setattr(sys.modules[__name__], "composition", lambda tmp, members: img.dir)
-    with pytest.raises(ValueError, match="load-key-mismatch: cook_a"):
-        run(tmp_path / "run")
+    monkeypatch.setattr(sys.modules[__name__], "composition", lambda tmp, members: d)
+    lv, kit, ahead = run(tmp_path / "run")
+    check(lv, kit, ahead)
 
 
 def test_the_kitchen_runs_on_a_generated_director(tmp_path, monkeypatch):
