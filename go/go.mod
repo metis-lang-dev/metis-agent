@@ -16,6 +16,6 @@ require (
 
 replace github.com/metis-lang-dev/metis-worlds/libs/semantic-world/go => ../../metis-worlds/libs/semantic-world/go
 
-require github.com/metis-lang-dev/metis-runtime v0.0.0-20261204161808-e8639311838c
+require github.com/metis-lang-dev/metis-runtime v0.1.0
 
 replace github.com/metis-lang-dev/metis-runtime => ../../metis-runtime
