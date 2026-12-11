@@ -1,7 +1,7 @@
 # metis — the Claude Code plugin
 
 Metis in Claude Code (metis-plugin s-df4ff191): the metis MCP server (`py/metis_agent/mcp/`, stdio, no dependency
-beyond metispy) + the skills `metis-loop`, `metis-language`, `metis-workspace` + the commands `/metis-workspace`,
+beyond metispy) + the skills `metis-loop`, `metis-language`, `metis-workspace`, `metis-release` + the commands `/metis-workspace`,
 `/metis-status`, `/metis-surprise`.
 
 ## Install
