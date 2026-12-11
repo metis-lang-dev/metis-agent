@@ -18,7 +18,7 @@ env:
   # the one py's llama_cpp_python vendors (third_party/check-pin.sh, py job)
   # the metis runtime (go/internal/rt): metis-lang (public) at the commit the
   # binding is built and tested against; build.sh builds libmetis_rt there
-  METIS_LANG_COMMIT: 588dbbcd3b80581a98064118313dd46681ada49d   # metis-lang v0.3.0 (metis-release-030)
+  METIS_LANG_COMMIT: 1728d03baf1db5f620332020948167b18718785d   # libmetis_rt ABI 4 (metis-lang#6): metis-runtime main reads the program through it
   # metispy and metis-catalog are public siblings, checked out beside the repo
 
 jobs:
