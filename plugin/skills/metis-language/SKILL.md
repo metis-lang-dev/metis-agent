@@ -1,6 +1,6 @@
 ---
 name: metis-language
-description: The metis language as a pack is written in it - the rule form ($ read, bare consume, *, -o, ()), the %% line, stages and layers, pred/type/include/extends, command rules on now, the pack shape (stage, pred, drop, unit=), the tick protocol of a composition member, and the rule-writing anti-patterns with real rules. Load before writing or amending any rule or pack (the metis MCP tools: units, rule_text, search, lint, pack_propose).
+description: The metis language as a pack is written in it - the rule form ($ read, bare consume, *, -o, ()), the %% line, stages and layers, pred/type/include/extends, command rules on now, the pack shape (stage, pred, drop, unit=), the tick protocol of a composition member, the rule-writing anti-patterns with real rules, and modeling the mechanism instead of the ledger. Load before writing or amending any rule or pack (the metis MCP tools: units, rule_text, search, lint, pack_propose).
 ---
 
 # The metis language
@@ -63,10 +63,60 @@ Each is a shape the gate or a later record refused; the catalog's words are quot
 - **A static that merely holds in the record.** "a static that merely holds in the record (`$notopenable(R)`, `$otype(O, _)`) decorates the rule and fails the next record" (`hierarchy.md` 3). A static goes on the left only when the world refuses the action without it.
 - **A premise guessed, not read.** `$calm(S)` added to `fetch_onion` (the pack above, on `cook_domain.llp`, the unit both cooks include: so cook_b moved too) reads true at tick 0, but `ask_pot` consumes `calm(S)`: after the first onion the cook can fetch no more, and the gate refused it on the golden `whole_order.yaml` (`../metis-loop/rulings/kitchen-missing-premise/ruling.md`). Read the premise from the trace (`trace_blame`) and the member's other rules (`rule_text`, `units`) before writing it.
 
+## Model the mechanism, not the ledger
+
+The smell is a quantity of the text evaluated at authoring time:
+- per-value rule unrolling (`cost2` / `cost5` / `cost8` variants)
+- enumerated `max` / `min` pair facts
+- token multiplicities (`wick * wick * ...`) that encode a number
+
+That is computation frozen into rules. It also distorts the measure:
+consuming k tokens from a pool of C multiplies the event weight by the falling
+factorial C·(C−1)···(C−k+1), the ordered matchings. This was measured in
+metis-catalog `domains/bridge/README.md`. Instead,
+make the quantity a PATH the world walks, and make the rate DATA.
+
+The worked example is bridge-and-torch: metis-catalog
+`domains/bridge_decl/bridge_decl.llp` against the imperative
+`domains/bridge/bridge.llp`. The side-by-side account is
+`domains/bridge/README.md`.
+- The durations 1/2/5/8 became `bwd pace(person, mark)` facts over a
+  `bwd step(mark, mark)` chain.
+- The torch party advances one mark per minute, and each minute consumes ONE
+  wick. Each walker steps off at their own pace mark.
+- "Moves at the slower person's pace" is then emergent: the torch lands when
+  the last walker is off and both capacity planks are back.
+- Deterministic consequences ("would eat", "steps off") go in a settle stage,
+  where enabled rules must fire before quiescence. The tick is
+  board → stride → settle, which extends the wgc ferry/shore tick.
+- Statement constraints become resource shapes. "Holds two people" is two
+  plank tokens. "The torch must be used" means the walk consumes the torch to
+  a lamp-in-transit.
+
+The test of success is that the instruments answer the puzzle's own question:
+`query` > 0 or = 0 exactly, and the goal record's `replay` derives the
+schedule. Every `%%`-quoted sentence maps to ONE rule or ONE data relation.
+
+Two more limits on what a pack may contain:
+- **Produce-rights.** A pack writes only what the base's namespaces grant its
+  layer, and the gate's containment check enforces this. When the base grants
+  nothing, the pack only reads base atoms and produces its own. New vocabulary
+  is only for new observations.
+- **Numbers from data.** Use prior-mode measures, never invented weights;
+  notching fits them later.
+
 ## Checking a rule before the gate
 
 - `lint` on the unit you changed (a program that compiles): the shape findings (CHECKS.md), never refusing.
 - `repl_open` on the member, `repl_eval` with `do +atom` / `run` / `why ATOM` / `whatif ...`: try the rule at once on a
   scene before judging it; `bundle_build` compiles the whole bundle (metisc).
+- **The causal instruments (specs 09–11)**, in the same REPL, help you investigate before writing a rule:
+  - `why [ATOM|K]`: the structural cone the state rests on.
+  - `whatif K do(~RULE|+ATOM|EVENT) query Y [@N]`: fact against with-do against by-chance.
+  - `necessity K [ATOM]`: whether K was needed for the outcome (PN with the Tian–Pearl verdict; inhibitors are named).
+  - `fork K` / `back`: try an alternative branch by hand.
+
+  Each answer states its tier (exact cone, or sampled ± ci). Trust the extremes, and read a mid-range PN against the
+  by-chance column.
 - The language's specification: metis-lang `spec/` (00 the core, 15 the tick protocol, 17 images, 18 families,
   20 surprise kinds); the patterns in skill `metis-loop` (`patterns/2-rules.md` first).
